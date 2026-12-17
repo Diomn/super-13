@@ -13,7 +13,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, List, Optional
 
 SNAPSHOT_FILES: List[str] = [
     "docs/ROADMAP.md",
@@ -60,9 +60,41 @@ def _compute_state_hash(base_dir: Path) -> str:
     return h.hexdigest()
 
 
-def _build_snapshot(base_dir: Path, version: str) -> None:
+def _format_session_summary(session_summary: Optional[Dict[str, Any]]) -> str:
+    if not session_summary:
+        return ""
+    opened = session_summary.get("opened_at") or "—"
+    closed = session_summary.get("closed_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    model = session_summary.get("active_model") or "не загружена"
+    msg_cnt = int(session_summary.get("message_count") or 0)
+    lines = [
+        "# SESSION SUMMARY (последняя сессия)",
+        f"# Открыто: {opened} | Закрыто: {closed}",
+        f"# Активная модель: {model} | Сообщений за сессию: {msg_cnt}",
+    ]
+    hands_recent = session_summary.get("hands_recent") or []
+    if hands_recent:
+        lines.append("# Последние действия «Рук»:")
+        for it in hands_recent[:5]:
+            st = it.get("status", "?")
+            act = it.get("action", "?")
+            sm = str(it.get("summary") or "")[:90]
+            lines.append(f"#   - [{st}] {act}: {sm}")
+    else:
+        lines.append("# Последние действия «Рук»: нет")
+    return "\n".join(lines)
+
+
+def _build_snapshot(
+    base_dir: Path,
+    version: str,
+    session_summary: Optional[Dict[str, Any]] = None,
+) -> None:
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     parts = [f"# SUPER-13 FULL SNAPSHOT | {version} | {now_str}"]
+    summary_block = _format_session_summary(session_summary)
+    if summary_block:
+        parts.append(summary_block)
     for rel in SNAPSHOT_FILES:
         p = base_dir / rel
         if p.exists() and p.is_file():
@@ -139,7 +171,11 @@ def _sync_github(base_dir: Path, version: str) -> str:
         return "git_error"
 
 
-def run_auto_sync(base_dir: Path) -> None:
+def run_auto_sync(
+    base_dir: Path,
+    force_snapshot: bool = False,
+    session_summary: Optional[Dict[str, Any]] = None,
+) -> None:
     try:
         version = _read_app_version(base_dir)
         state_file = base_dir / "backups" / ".last_sync_hash"
@@ -149,8 +185,8 @@ def run_auto_sync(base_dir: Path) -> None:
         snapshot_path = base_dir / "SUPER13_SNAPSHOT.txt"
         changed = (current_hash != last_hash)
 
-        if changed or not snapshot_path.exists():
-            _build_snapshot(base_dir, version)
+        if force_snapshot or changed or not snapshot_path.exists():
+            _build_snapshot(base_dir, version, session_summary=session_summary)
 
         if changed:
             bdir = _make_local_backup(base_dir, version)
@@ -162,4 +198,5 @@ def run_auto_sync(base_dir: Path) -> None:
         print(f"[Super-13] Auto-sync ({version}): {git_res}")
     except Exception as exc:
         print(f"[Super-13] Auto-sync warning: {exc}")
+
 

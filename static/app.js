@@ -56,6 +56,7 @@ const state = {
   sessionId: null,
   inspectImageDataUrl: null,
   isStreaming: false,
+  chatAbortController: null,
   isRecording: false,
   isTranscribing: false,
   cancelRecording: false,
@@ -2272,11 +2273,27 @@ function appendMessage(sender, text, roleId = state.activeRole, metaInfo = {}) {
   return body;
 }
 
+function stopActiveStream() {
+  if (state.chatAbortController) {
+    try { state.chatAbortController.abort(); } catch {}
+    state.chatAbortController = null;
+  }
+}
+
 async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targetEl = null }) {
   if (state.isStreaming) return;
   stopTtsPlayback();
   state.isStreaming = true;
-  el("sendBtn").disabled = true;
+  const abortCtrl = new AbortController();
+  state.chatAbortController = abortCtrl;
+  const sendBtn = el("sendBtn");
+  if (mode === "chat" && sendBtn) {
+    sendBtn.disabled = false;
+    sendBtn.innerHTML = "■ Стоп";
+    sendBtn.classList.add("s13-btn-danger");
+  } else if (sendBtn) {
+    sendBtn.disabled = true;
+  }
   el("runInspectBtn").disabled = true;
 
   const replyRole = state.activeRole;
@@ -2313,6 +2330,7 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
     const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: abortCtrl.signal,
       body: JSON.stringify({
         session_id: mode === "chat" ? state.sessionId : null,
         role: replyRole,
@@ -2387,9 +2405,24 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
     }
     await checkHealth();
     if (mode === "chat") await refreshHistory();
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      if (targetEl && (!targetEl.textContent || targetEl.textContent === "..." || targetEl.textContent.startsWith("⚡") || targetEl.textContent.startsWith("💭"))) {
+        targetEl.textContent = "[ Остановлено пользователем ]";
+      }
+      setComposerHint("ГЕНЕРАЦИЯ ОСТАНОВЛЕНА // МОЖНО СРАЗУ СПРАШИВАТЬ ДАЛЬШЕ");
+    } else if (targetEl) {
+      targetEl.textContent = "[ SYS // ОШИБКА СЕТИ ] " + (err?.message || err);
+    }
   } finally {
     state.isStreaming = false;
-    el("sendBtn").disabled = false;
+    state.chatAbortController = null;
+    const sendBtn = el("sendBtn");
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.innerHTML = "Отправить <span>›</span>";
+      sendBtn.classList.remove("s13-btn-danger");
+    }
     el("runInspectBtn").disabled = false;
   }
 }
@@ -2465,6 +2498,10 @@ function bindEvents() {
 
   el("chatForm").onsubmit = async (e) => {
     e.preventDefault();
+    if (state.isStreaming) {
+      stopActiveStream();
+      return;
+    }
     const text = el("chatInput").value.trim();
     if (!text) return;
     el("chatInput").value = "";
@@ -3606,6 +3643,7 @@ function startHandsFreeListener() {
 
 init();
 window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));
+
 
 
 

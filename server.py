@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import atexit
 import html
 import io
@@ -32,7 +33,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.12.3-HANDS-URL"
+APP_VERSION = "1.13.0-INSTANT-VOICE"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -120,6 +121,14 @@ def load_config() -> Dict[str, Any]:
 
 
 _history_lock = threading.Lock()
+
+# === Сводка текущей сессии для честного закрывающего снэпшота ===
+_session_stats: Dict[str, Any] = {
+    "opened_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    "active_model": "не загружена",
+    "message_count": 0,
+}
+
 
 
 def ensure_storage(cfg: Dict[str, Any]) -> Path:
@@ -353,7 +362,19 @@ def _do_shutdown() -> None:
     _terminate_comfy_proc()
     try:
         from auto_sync import run_auto_sync
-        run_auto_sync(BASE_DIR)
+        hands_recent = []
+        try:
+            hands_recent = _hands.get_status().get("log", [])[:5]
+        except Exception:
+            pass
+        summary = {
+            "opened_at": _session_stats.get("opened_at", ""),
+            "closed_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "active_model": _session_stats.get("active_model", "не загружена"),
+            "message_count": int(_session_stats.get("message_count", 0)),
+            "hands_recent": hands_recent,
+        }
+        run_auto_sync(BASE_DIR, force_snapshot=True, session_summary=summary)
     except Exception:
         pass
     os._exit(0)
@@ -1001,11 +1022,12 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
     if _hands.enabled and req.mode == "chat":
         system_prompt += (
             " У тебя включён безопасный контур «Руки» (управление ПК с обязательным подтверждением пользователя). "
-            "КРИТИЧЕСКОЕ ПРАВИЛО: никогда не имитируй запуск программ или открытие папок одними словами («Секунду, запускаю...», «Открываю...») без тега [[HANDS: ...]] — без этого тега на ПК ничего не выполнится! "
-            "Если пользователь просит открыть программу, папку/файл, кликнуть/ввести текст в окно или выполнить "
-            "безопасную команду (телеграм, браузер, chrome, edge, блокнот, notepad, calc, explorer, code, git status/log, lms status/ps/ls, ipconfig, tasklist), "
-            "напиши 1 короткую фразу и в самом конце ответа ОБЯЗАТЕЛЬНО добавь ровно один тег в формате: "
-            '[[HANDS: {"action": "run_command", "command": "телеграм", "reason": "Запуск Telegram"}]] '
+            "КРИТИЧЕСКОЕ ПРАВИЛО 1: никогда не имитируй запуск программ или открытие папок одними словами («Секунду, запускаю...», «Открываю...») без тега [[HANDS: ...]] — без этого тега на ПК ничего не выполнится! "
+            "КРИТИЧЕСКОЕ ПРАВИЛО 2: если пользователь просит открыть десктоп-программу на ПК (например, «Яндекс Музыка», «RedShield VPN», «Telegram», «Discord», «Steam», «блокнот»), "
+            "НИКОГДА не подменяй её веб-ссылкой https://... и не пиши слово start — передавай в command ЧИСТОЕ название программы («Яндекс Музыка», «RedShield VPN», «Telegram»). "
+            "Веб-ссылку https://... используй ТОЛЬКО если пользователь сам попросил открыть сайт в браузере. "
+            "Напиши 1 короткую фразу и в самом конце ответа ОБЯЗАТЕЛЬНО добавь ровно один тег в формате: "
+            '[[HANDS: {"action": "run_command", "command": "Яндекс Музыка", "reason": "Запуск Яндекс Музыки"}]] '
             'или [[HANDS: {"action": "open_path", "path": "ПУТЬ", "reason": "Зачем"}]] '
             'или [[HANDS: {"action": "window_input", "window_title": "ОКНО", "text": "ТЕКСТ", "key": "enter", "reason": "Зачем"}]]. '
             "Никогда не придумывай опасные команды удаления или изменения системы."
@@ -1139,17 +1161,22 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
 
         active_model = model_name if model_name in loaded else loaded[0]
         short_active = active_model.split("/")[-1]
+        _session_stats["active_model"] = short_active
         yield f"data: {json.dumps({'type': 'status', 'text': f'⚡ {short_active} // генерирую ответ...'}, ensure_ascii=False)}\n\n"
 
         full_reply: List[str] = []
+        is_fast_chat = (req.mode == "chat" and role_key != "quartz")
         payload: Dict[str, Any] = {
             "model": active_model,
             "messages": messages,
             "temperature": req.temperature,
             "stream": True,
         }
-        if req.mode == "chat" and role_key != "quartz":
-            # Усиленное отключение скрытых размышлений (Thinking) для мгновенного отклика Gemma
+        if is_fast_chat:
+            # Жёсткий турбо-режим для быстрого чата: отключаем Thinking всеми флагами + лимит max_tokens
+            payload["max_tokens"] = 420
+            payload["reasoning_effort"] = "none"
+            payload["budget_tokens"] = 0
             payload["chat_template_kwargs"] = {"enable_thinking": False}
             payload["enable_thinking"] = False
             payload["thinking"] = False
@@ -1166,6 +1193,10 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                         return
 
                     reasoning_notified = False
+                    reasoning_started_at: Optional[float] = None
+                    reasoning_chunks = 0
+                    MAX_FAST_REASONING_SEC = 8.0
+                    MAX_FAST_REASONING_CHUNKS = 180
                     async for line in response.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
@@ -1176,9 +1207,22 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                             chunk = json.loads(raw)
                             delta_obj = chunk.get("choices", [{}])[0].get("delta", {})
                             reasoning = delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or ""
-                            if reasoning and not full_reply and not reasoning_notified:
-                                reasoning_notified = True
-                                yield f"data: {json.dumps({'type': 'status', 'text': f'💭 {short_active} // обдумывает (отключи Thinking в LM Studio для турбо-режима)...'}, ensure_ascii=False)}\n\n"
+                            if reasoning and not full_reply:
+                                reasoning_chunks += 1
+                                if reasoning_started_at is None:
+                                    reasoning_started_at = time.monotonic()
+                                if not reasoning_notified:
+                                    reasoning_notified = True
+                                    yield f"data: {json.dumps({'type': 'status', 'text': f'💭 {short_active} // обдумывает (авто-стоп через 8с — отключи Thinking в LM Studio)...'}, ensure_ascii=False)}\n\n"
+                                elapsed_r = time.monotonic() - reasoning_started_at
+                                if is_fast_chat and (elapsed_r >= MAX_FAST_REASONING_SEC or reasoning_chunks >= MAX_FAST_REASONING_CHUNKS):
+                                    warn_msg = (
+                                        f"[ SYS // АВТО-СТОП THINKING ({elapsed_r:.1f}с) ] "
+                                        f"Модель {short_active} ушла в долгое скрытое обдумывание. "
+                                        "Отключи Reasoning / Thinking в LM Studio (см. 3 шага в инструкции) для ответа за 1–2 сек."
+                                    )
+                                    yield f"data: {json.dumps({'type': 'error', 'error': warn_msg}, ensure_ascii=False)}\n\n"
+                                    return
                             delta = delta_obj.get("content", "")
                             if delta:
                                 full_reply.append(delta)
@@ -1196,6 +1240,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
 
         final_text = "".join(full_reply).strip()
         if final_text:
+            _session_stats["message_count"] = int(_session_stats.get("message_count", 0)) + 1
             upsert_message(
                 hist_path=hist_path,
                 session_id=session_id,
@@ -2494,6 +2539,7 @@ if __name__ == "__main__":
         port=port,
         reload=False,
     )
+
 
 
 

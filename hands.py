@@ -280,6 +280,96 @@ def find_installed_windows_app(query: str) -> Optional[Tuple[str, str]]:
     return best_match
 
 
+
+_uwp_cache_ts: float = 0.0
+_uwp_cache_items: List[Tuple[str, str]] = []
+_uwp_cache_lock = threading.Lock()
+
+
+def _load_uwp_start_apps() -> List[Tuple[str, str]]:
+    """Читает список приложений меню «Пуск» и Microsoft Store (UWP) через Get-StartApps с кэшем на 5 мин."""
+    global _uwp_cache_ts, _uwp_cache_items
+    if sys.platform != "win32":
+        return []
+    now = time.time()
+    with _uwp_cache_lock:
+        if _uwp_cache_items and (now - _uwp_cache_ts) < 300.0:
+            return list(_uwp_cache_items)
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=6,
+            creationflags=creationflags,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return []
+        raw = json.loads(res.stdout.strip())
+        if isinstance(raw, dict):
+            raw = [raw]
+        items: List[Tuple[str, str]] = []
+        for it in raw:
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("Name") or "").strip()
+            app_id = str(it.get("AppID") or "").strip()
+            if name and app_id:
+                items.append((name, app_id))
+        with _uwp_cache_lock:
+            _uwp_cache_items = items
+            _uwp_cache_ts = time.time()
+        return items
+    except Exception:
+        return []
+
+
+def find_uwp_windows_app(query: str, apps_override: Optional[List[Tuple[str, str]]] = None) -> Optional[Tuple[str, str]]:
+    """Ищет UWP / Microsoft Store приложение (например, Яндекс.Музыка) по имени и синонимам.
+
+    Возвращает (display_name, 'uwp:<AppID>') или None.
+    """
+    q_tokens = _normalize_app_tokens(query)
+    if not q_tokens:
+        return None
+
+    token_groups: List[List[str]] = []
+    for tok in q_tokens:
+        syns = APP_TOKEN_SYNONYMS.get(tok, [tok])
+        token_groups.append(list(dict.fromkeys([tok, *syns])))
+
+    apps = apps_override if apps_override is not None else _load_uwp_start_apps()
+    best_score = 0
+    best_match: Optional[Tuple[str, str]] = None
+
+    for name, app_id in apps:
+        name_low = name.lower()
+        if any(bad in name_low for bad in ("uninstall", "удалить", "deinstall", "readme", "help")):
+            continue
+        matched_groups = 0
+        for grp in token_groups:
+            if any(variant in name_low for variant in grp):
+                matched_groups += 1
+        if matched_groups == len(token_groups):
+            score = 100 + matched_groups * 20 - min(40, abs(len(name_low) - len(query.strip())))
+            if "!" in app_id:
+                score += 6  # Приоритет нативным UWP / Store AppID
+            if score > best_score:
+                best_score = score
+                best_match = (name, f"uwp:{app_id}")
+
+    return best_match
+
+
 def _encode_png_rgb(width: int, height: int, rgb_bytes: bytes) -> bytes:
     """Чистый Python-кодировщик RGB -> PNG без сторонних библиотек."""
     def _chunk(tag: bytes, data: bytes) -> bytes:
@@ -442,7 +532,7 @@ def validate_open_path(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
     if raw_path.lower().startswith(("http://", "https://")):
         return True, f"Открыть сайт: {raw_path}", {"path": raw_path, "is_known_app": True, "label": raw_path}
 
-    resolved = resolve_popular_app(raw_path) or find_installed_windows_app(raw_path)
+    resolved = resolve_popular_app(raw_path) or find_installed_windows_app(raw_path) or find_uwp_windows_app(raw_path)
     if resolved:
         label, exe_path = resolved
         return True, f"Открыть приложение: {label}", {"path": exe_path, "is_known_app": True, "label": label}
@@ -497,6 +587,7 @@ def validate_run_command(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, A
         resolve_popular_app(raw_cmd)
         or resolve_popular_app(cmd_name)
         or find_installed_windows_app(raw_cmd)
+        or find_uwp_windows_app(raw_cmd)
     )
     if resolved_app:
         label, exe_path = resolved_app
@@ -958,6 +1049,10 @@ class HandsController:
             if sys.platform != "win32":
                 raise RuntimeError("Запуск приложений поддерживается на Windows.")
             low_t = target.lower()
+            if target.startswith("uwp:"):
+                app_id = target[4:]
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                return f"Запущено UWP-приложение: {params.get('label', app_id)}"
             if "://" in target or low_t.endswith((".lnk", ".url", ".appref-ms")):
                 os.startfile(target)  # type: ignore[attr-defined]
                 return f"Запущено приложение: {params.get('label', target)}"
@@ -977,6 +1072,12 @@ class HandsController:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if mode == "gui":
             first_arg = str(argv[0]) if argv else ""
+            if first_arg.startswith("uwp:"):
+                if sys.platform != "win32":
+                    raise RuntimeError("Запуск приложений поддерживается на Windows.")
+                app_id = first_arg[4:]
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                return f"Запущено UWP-приложение: {params.get('command', app_id)}"
             if first_arg and ("://" in first_arg or first_arg.lower().endswith((".lnk", ".url", ".appref-ms"))):
                 if sys.platform != "win32":
                     raise RuntimeError("Запуск приложений поддерживается на Windows.")
@@ -1025,5 +1126,6 @@ class HandsController:
             done_steps.append(f"клавиша {params['key'].upper()}")
 
         return "Выполнено: " + ", ".join(done_steps)
+
 
 
