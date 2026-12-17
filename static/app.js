@@ -122,12 +122,32 @@ function injectUiStyles() {
   const style = document.createElement("style");
   style.id = "super13-ui-styles";
   style.textContent = `
+    :root {
+      --s13-zoom: 1.35;
+    }
     html {
-      zoom: 1.75;
+      zoom: var(--s13-zoom);
     }
     body, .app-shell {
-      height: calc(100vh / 1.75) !important;
-      width: calc(100vw / 1.75) !important;
+      height: calc(100vh / var(--s13-zoom)) !important;
+      width: calc(100vw / var(--s13-zoom)) !important;
+    }
+    .s13-modal-backdrop, .modal, .s13-lightbox {
+      width: calc(100vw / var(--s13-zoom)) !important;
+      height: calc(100vh / var(--s13-zoom)) !important;
+      inset: 0 !important;
+      padding: 12px !important;
+    }
+    .s13-modal, .modal-card {
+      max-width: min(720px, calc(94vw / var(--s13-zoom))) !important;
+      max-height: calc(90vh / var(--s13-zoom)) !important;
+    }
+    .s13-modal-head, .modal-head {
+      flex-shrink: 0;
+    }
+    .s13-modal-body {
+      min-height: 0 !important;
+      flex: 1;
     }
     .s13-header-controls {
       display: inline-flex;
@@ -410,11 +430,15 @@ function injectUiStyles() {
     /* === Вкладки «Фото» и «Видео» (Модуль «Синт») === */
     .s13-photo-wrap {
       display: grid;
-      grid-template-columns: 320px 1fr;
-      gap: 14px;
+      grid-template-columns: minmax(240px, 300px) 1fr;
+      gap: 12px;
       height: 100%;
       min-height: 0;
       padding-top: 6px;
+    }
+    @media (max-width: 780px) {
+      .s13-photo-wrap { grid-template-columns: 1fr; }
+      .telemetry-meta { display: none; }
     }
     .s13-photo-controls, .s13-photo-gallery-panel {
       background: rgba(12, 16, 22, 0.78);
@@ -517,8 +541,19 @@ function injectUiStyles() {
   document.head.appendChild(style);
 }
 
+function applyUiZoom(val) {
+  const z = Math.max(1.0, Math.min(1.75, parseFloat(val) || 1.35));
+  document.documentElement.style.setProperty("--s13-zoom", String(z));
+  localStorage.setItem("super13_ui_zoom", String(z));
+}
+
 async function init() {
   injectUiStyles();
+  applyUiZoom(localStorage.getItem("super13_ui_zoom") || "1.35");
+  if (window.innerWidth / (parseFloat(localStorage.getItem("super13_ui_zoom") || "1.35")) < 980) {
+    const dr = el("historyDrawer");
+    if (dr) dr.classList.add("collapsed");
+  }
   mountVoiceLiveBar();
   mountHeaderControls();
   mountProgressToast();
@@ -750,6 +785,17 @@ function mountSettingsModal() {
             </div>
           </div>
 
+          <div class="s13-field">
+            <label class="s13-label" for="uiZoomSelect">Масштаб интерфейса</label>
+            <select id="uiZoomSelect" class="s13-select">
+              <option value="1">100% (Компактный)</option>
+              <option value="1.25">125% (Стандарт)</option>
+              <option value="1.35">135% (Оптимальный)</option>
+              <option value="1.5">150% (Крупный)</option>
+              <option value="1.75">175% (Максимальный)</option>
+            </select>
+          </div>
+
           <div class="s13-btn-row">
             <button type="button" id="btnTestVoice" class="s13-action-btn">▶ Тест голоса</button>
             <button type="button" id="btnResetAudio" class="s13-action-btn ghost">↺ Оригинал</button>
@@ -802,6 +848,9 @@ function mountSettingsModal() {
       syncSettingsTabs();
     };
   });
+
+  el("uiZoomSelect").value = localStorage.getItem("super13_ui_zoom") || "1.35";
+  el("uiZoomSelect").onchange = (e) => applyUiZoom(e.target.value);
 
   el("ttsVoiceSelect").onchange = (e) => {
     state.ttsVoice = e.target.value;
@@ -2064,6 +2113,9 @@ function bindEvents() {
 
   el("roadmapBtn").onclick = () => el("roadmapModal").classList.remove("hidden");
   el("closeRoadmapBtn").onclick = () => el("roadmapModal").classList.add("hidden");
+  el("roadmapModal").onclick = (e) => {
+    if (e.target === el("roadmapModal")) el("roadmapModal").classList.add("hidden");
+  };
 
   el("voiceStubBtn").onclick = startVoiceRecording;
   el("voiceCancelBtn").onclick = () => finishVoiceRecording(true);
@@ -2071,6 +2123,12 @@ function bindEvents() {
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      const rm = el("roadmapModal");
+      if (rm && !rm.classList.contains("hidden")) {
+        e.preventDefault();
+        rm.classList.add("hidden");
+        return;
+      }
       const modal = el("s13SettingsModal");
       if (modal && !modal.classList.contains("hidden")) {
         e.preventDefault();
