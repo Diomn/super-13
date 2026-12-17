@@ -24,13 +24,15 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from hands import HandsController, extract_hands_proposal
+
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.8.4-UI-FIT"
+APP_VERSION = "1.9.4-HANDS"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -281,6 +283,7 @@ async def get_loaded_models(lm_url: str) -> Optional[List[str]]:
 
 
 app = FastAPI(title="Сверх-13 — Бортовой комплекс", version=APP_VERSION)
+_hands = HandsController(BASE_DIR)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -967,6 +970,18 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
     model_name = lm_cfg.get("models", {}).get(role_key, "local-model")
 
     system_prompt = role_info["system_prompt"]
+    if _hands.enabled and req.mode == "chat":
+        system_prompt += (
+            " У тебя включён безопасный контур «Руки» (управление ПК с обязательным подтверждением пользователя). "
+            "Если пользователь прямо просит открыть папку/файл, кликнуть/ввести текст в окно или выполнить "
+            "безопасную команду (notepad, calc, explorer, code, git status/log, lms status/ps/ls, ipconfig, tasklist), "
+            "коротко объясни, что предлагаешь сделать, и в самом конце ответа добавь ровно один тег в формате: "
+            '[[HANDS: {"action": "open_path", "path": "ПУТЬ", "reason": "Зачем"}]] '
+            'или [[HANDS: {"action": "run_command", "command": "КОМАНДА", "reason": "Зачем"}]] '
+            'или [[HANDS: {"action": "window_input", "window_title": "ОКНО", "x": 500, "y": 300, "click_type": "left", "text": "ТЕКСТ", "key": "enter", "reason": "Зачем"}]]. '
+            "Никогда не придумывай опасные команды удаления или изменения системы."
+        )
+
     if req.mode == "inspect":
         system_prompt += (
             " Сейчас активна вкладка «Разбор»: внимательно изучи приложенный текст, код, "
@@ -1132,6 +1147,18 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 assistant_text=final_text,
                 has_image=bool(req.image_data_url),
             )
+        if final_text and _hands.enabled and req.mode == "chat":
+            raw_prop = extract_hands_proposal(final_text)
+            if raw_prop:
+                act = str(raw_prop.get("action") or "")
+                reason = str(raw_prop.get("reason") or "Предложено Бортом в чате")
+                params = {k: v for k, v in raw_prop.items() if k not in ("action", "reason")}
+                ok_p, msg_p, prop_obj = _hands.propose(act, params, reason=reason, source="chat")
+                if ok_p and prop_obj:
+                    yield f"data: {json.dumps({'type': 'hands_proposal', 'proposal': prop_obj}, ensure_ascii=False)}\n\n"
+                else:
+                    yield f"data: {json.dumps({'type': 'hands_blocked', 'reason': msg_p}, ensure_ascii=False)}\n\n"
+
         yield f"data: {json.dumps({'type': 'done', 'session_id': session_id}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
@@ -2301,6 +2328,60 @@ def _background_warmup() -> None:
         print(f"[Super-13] Warmup LM Studio skipped: {exc}")
 
 
+# === Модуль «Руки» (безопасные действия на ПК по Правилу 1 минуты) ===
+class HandsToggleRequest(BaseModel):
+    enabled: bool
+
+
+class HandsProposeRequest(BaseModel):
+    action: str
+    params: Dict[str, Any] = {}
+    reason: str = ""
+    source: str = "ui"
+
+
+@app.get("/api/hands/status")
+async def hands_status() -> JSONResponse:
+    return JSONResponse(_hands.get_status())
+
+
+@app.post("/api/hands/toggle")
+async def hands_toggle(req: HandsToggleRequest) -> JSONResponse:
+    return JSONResponse(_hands.set_enabled(req.enabled))
+
+
+@app.post("/api/hands/propose")
+async def hands_propose(req: HandsProposeRequest) -> JSONResponse:
+    ok, msg, prop = _hands.propose(req.action, req.params, reason=req.reason, source=req.source)
+    if not ok or not prop:
+        code = 403 if not _hands.enabled else 400
+        raise HTTPException(status_code=code, detail=msg)
+    return JSONResponse({"status": "pending", "proposal": prop, "state": _hands.get_status()})
+
+
+@app.post("/api/hands/confirm/{action_id}")
+async def hands_confirm(action_id: str) -> JSONResponse:
+    ok, msg = await asyncio.to_thread(_hands.confirm_and_execute, action_id)
+    st = _hands.get_status()
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return JSONResponse({"status": "executed", "result": msg, "state": st})
+
+
+@app.post("/api/hands/cancel/{action_id}")
+async def hands_cancel(action_id: str) -> JSONResponse:
+    ok, msg = _hands.cancel(action_id)
+    st = _hands.get_status()
+    if not ok:
+        raise HTTPException(status_code=404, detail=msg)
+    return JSONResponse({"status": "cancelled", "message": msg, "state": st})
+
+
+@app.delete("/api/hands/log")
+async def hands_clear_log() -> JSONResponse:
+    return JSONResponse(_hands.clear_log())
+
+
 @app.on_event("startup")
 async def on_startup_warmup():
     threading.Thread(target=_background_warmup, daemon=True).start()
@@ -2355,3 +2436,4 @@ if __name__ == "__main__":
         port=port,
         reload=False,
     )
+

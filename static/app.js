@@ -103,6 +103,12 @@ const state = {
   ttsControllers: [],
 
   settingsTab: "audio",
+
+  // Контур «Руки» (безопасные действия на ПК)
+  handsEnabled: false,
+  handsPending: [],
+  handsLog: [],
+  handsAllowed: null,
 };
 
 const el = (id) => document.getElementById(id);
@@ -532,6 +538,149 @@ function injectUiStyles() {
     }
     .s13-lightbox-cap { max-width: 720px; font-size: 11.5px; color: #b8d2e6; text-align: center; }
 
+    /* === Модуль «Руки» (тумблер, карточка подтверждения, лог) === */
+    .s13-pill-btn.hands-on {
+      border-color: rgba(245, 158, 11, 0.72);
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+      box-shadow: 0 0 12px rgba(245, 158, 11, 0.24);
+    }
+    .s13-pill-btn.hands-off {
+      border-color: rgba(148, 163, 184, 0.28);
+      color: #94a3b8;
+    }
+    .s13-hands-confirm-host {
+      position: fixed;
+      right: 18px;
+      bottom: 84px;
+      z-index: 9600;
+      width: min(410px, calc(92vw / var(--s13-zoom)));
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .s13-hands-confirm-host.hidden { display: none !important; }
+    .s13-hands-card {
+      background: rgba(11, 16, 27, 0.97);
+      border: 1px solid rgba(245, 158, 11, 0.65);
+      border-radius: 11px;
+      padding: 12px 14px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 22px rgba(245, 158, 11, 0.16);
+      color: #e6f2fa;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .s13-hands-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 11.5px;
+      letter-spacing: 0.05em;
+      color: #fcd34d;
+      text-transform: uppercase;
+    }
+    .s13-hands-ttl {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #fde68a;
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      border-radius: 4px;
+      padding: 1px 6px;
+    }
+    .s13-hands-summary {
+      background: rgba(5, 9, 16, 0.78);
+      border: 1px solid rgba(180, 225, 220, 0.18);
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: #56f0ff;
+      word-break: break-word;
+    }
+    .s13-hands-reason {
+      font-size: 11.5px;
+      color: #9cb8cf;
+      line-height: 1.4;
+    }
+    .s13-hands-actions {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      margin-top: 2px;
+    }
+    .s13-btn-confirm {
+      background: rgba(16, 185, 129, 0.22);
+      border: 1px solid rgba(16, 185, 129, 0.65);
+      color: #6ee7b7;
+      border-radius: 6px;
+      padding: 7px 13px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .s13-btn-confirm:hover { background: rgba(16, 185, 129, 0.36); color: #fff; }
+    .s13-btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fca5a5;
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .s13-btn-danger:hover { background: rgba(239, 68, 68, 0.28); color: #fff; }
+    .s13-hands-log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .s13-hands-log-item {
+      background: rgba(15, 23, 38, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 7px;
+      padding: 7px 9px;
+      font-size: 11.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .s13-hands-log-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+    }
+    .s13-log-badge-executed { color: #34d399; }
+    .s13-log-badge-cancelled { color: #94a3b8; }
+    .s13-log-badge-blocked { color: #f87171; }
+    .s13-log-badge-expired { color: #fbbf24; }
+    .s13-log-badge-error { color: #fb7185; }
+    .s13-hands-log-res { color: #8ea5ba; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
+    .s13-input {
+      width: 100%;
+      box-sizing: border-box;
+      background: #0f1726;
+      border: 1px solid rgba(46, 230, 197, 0.28);
+      color: #e6f4ff;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .s13-input:focus { border-color: #2ee6c5; }
+
     @media (max-width: 640px) {
       .s13-modal-body { grid-template-columns: 1fr; }
       .s13-modal-nav { flex-direction: row; border-right: none; border-bottom: 1px solid rgba(46,230,197,0.15); }
@@ -560,6 +709,7 @@ async function init() {
   mountSettingsModal();
   mountPhotoTab();
   mountVideoTab();
+  mountHandsUI();
   await loadConfig();
   await checkHealth();
   await refreshHistory();
@@ -568,6 +718,8 @@ async function init() {
   setComposerHint(defaultIdleHint());
   setInterval(checkHealth, 3500);
   setInterval(pollSystemProgress, 900);
+  refreshHandsStatus();
+  setInterval(tickHandsCountdown, 1000);
   window.addEventListener("focus", checkHealth);
 }
 
@@ -687,7 +839,23 @@ function mountHeaderControls() {
   settingsBtn.title = "Настройки голоса, микшера и ушей (STT)";
   settingsBtn.onclick = () => openSettingsModal();
 
-  wrap.append(earsBtn, ttsBtn, settingsBtn);
+  const handsToggleBtn = document.createElement("button");
+  handsToggleBtn.type = "button";
+  handsToggleBtn.id = "handsToggleBtn";
+  handsToggleBtn.className = "s13-pill-btn hands-off";
+  handsToggleBtn.textContent = "[ РУКИ: ВЫКЛ ]";
+  handsToggleBtn.title = "Безопасное управление ПК (Правило 1 минуты: всегда с подтверждением)";
+  handsToggleBtn.onclick = toggleHandsState;
+
+  const handsPanelBtn = document.createElement("button");
+  handsPanelBtn.type = "button";
+  handsPanelBtn.id = "handsPanelBtn";
+  handsPanelBtn.className = "s13-pill-btn";
+  handsPanelBtn.textContent = "🦾 Лог";
+  handsPanelBtn.title = "Пульт действий «Руки» и короткий лог выполненных операций";
+  handsPanelBtn.onclick = openHandsModal;
+
+  wrap.append(earsBtn, ttsBtn, handsToggleBtn, handsPanelBtn, settingsBtn);
   cluster.insertBefore(wrap, cluster.firstChild);
   updateEarsToggleUI();
   updateTtsToggleUI(false);
@@ -2079,6 +2247,14 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
           el("chatFeed").scrollTop = el("chatFeed").scrollHeight;
           ttsBuf += evt.content;
           flushCompleteSentences();
+        } else if (evt.type === "hands_proposal" && evt.proposal) {
+          refreshHandsStatus();
+          if (mode === "chat" && state.ttsEnabled) {
+            enqueueTts("Подготовил действие. Подтверди на экране.");
+          }
+        } else if (evt.type === "hands_blocked") {
+          setComposerHint("РУКИ ЗАБЛОКИРОВАЛИ ОПАСНУЮ КОМАНДУ: " + (evt.reason || ""));
+          refreshHandsStatus();
         } else if (evt.type === "error") {
           if (targetEl) targetEl.textContent = evt.error;
         }
@@ -2127,6 +2303,12 @@ function bindEvents() {
       if (rm && !rm.classList.contains("hidden")) {
         e.preventDefault();
         rm.classList.add("hidden");
+        return;
+      }
+      const hmodal = el("s13HandsModal");
+      if (hmodal && !hmodal.classList.contains("hidden")) {
+        e.preventDefault();
+        closeHandsModal();
         return;
       }
       const modal = el("s13SettingsModal");
@@ -2718,5 +2900,404 @@ async function runVideoGenerate() {
   }
 }
 
+/* === Модуль «Руки» (тумблер, карточка подтверждения, пульт и короткий лог) === */
+function mountHandsUI() {
+  if (!el("s13HandsConfirmHost")) {
+    const host = document.createElement("div");
+    host.id = "s13HandsConfirmHost";
+    host.className = "s13-hands-confirm-host hidden";
+    document.body.appendChild(host);
+  }
+
+  if (!el("s13HandsModal")) {
+    const backdrop = document.createElement("div");
+    backdrop.id = "s13HandsModal";
+    backdrop.className = "s13-modal-backdrop hidden";
+    backdrop.innerHTML = `
+      <div class="s13-modal" role="dialog" aria-modal="true">
+        <div class="s13-modal-head">
+          <span class="s13-modal-title">🦾 РУКИ // БЕЗОПАСНОЕ УПРАВЛЕНИЕ ПК (ПРАВИЛО 1 МИНУТЫ)</span>
+          <button type="button" id="closeHandsModalBtn" class="s13-modal-close">✕</button>
+        </div>
+        <div class="s13-modal-pane" style="max-height: calc(78vh / var(--s13-zoom));">
+          <div id="handsModalBanner" class="s13-info-box">
+            <strong>Статус:</strong> <span id="handsModalStateText">ВЫКЛ</span> — любое действие сначала создаёт карточку подтверждения (60 сек) и никогда не запускается само.
+          </div>
+
+          <div class="s13-field">
+            <label class="s13-label" for="handsActionType">Предложить действие вручную (для проверки или быстрой команды)</label>
+            <select id="handsActionType" class="s13-select">
+              <option value="open_path">📂 Открыть папку или файл</option>
+              <option value="run_command">⌨️ Запустить разрешённую команду</option>
+              <option value="window_input">🖱️ Клик / ввод текста в окно</option>
+            </select>
+          </div>
+
+          <div id="handsFieldsOpenPath" class="s13-field">
+            <label class="s13-label" for="handsPathInput">Путь к папке или файлу</label>
+            <input id="handsPathInput" type="text" class="s13-input" value="G:\\AI\\VideoStudio" placeholder="Например: G:\AI\VideoStudio" />
+          </div>
+
+          <div id="handsFieldsRunCmd" class="s13-field hidden">
+            <label class="s13-label" for="handsCmdInput">Команда (белый список: notepad, calc, explorer, code, git status/log, lms status/ps/ls, ipconfig)</label>
+            <input id="handsCmdInput" type="text" class="s13-input" value="git status" placeholder="Например: notepad или git status" />
+          </div>
+
+          <div id="handsFieldsWinInput" class="s13-field hidden">
+            <div class="s13-photo-row2">
+              <div class="s13-field">
+                <label class="s13-label" for="handsWinTitle">Заголовок окна (часть имени)</label>
+                <input id="handsWinTitle" type="text" class="s13-input" placeholder="Например: Блокнот" />
+              </div>
+              <div class="s13-field">
+                <label class="s13-label" for="handsWinClickType">Клик</label>
+                <select id="handsWinClickType" class="s13-select">
+                  <option value="none">Без клика</option>
+                  <option value="left">Левый клик</option>
+                  <option value="double">Двойной клик</option>
+                  <option value="right">Правый клик</option>
+                </select>
+              </div>
+            </div>
+            <div class="s13-photo-row2" style="margin-top:6px;">
+              <div class="s13-field">
+                <label class="s13-label" for="handsWinX">Координата X (опц.)</label>
+                <input id="handsWinX" type="text" class="s13-input" placeholder="например 640" />
+              </div>
+              <div class="s13-field">
+                <label class="s13-label" for="handsWinY">Координата Y (опц.)</label>
+                <input id="handsWinY" type="text" class="s13-input" placeholder="например 360" />
+              </div>
+            </div>
+            <div class="s13-photo-row2" style="margin-top:6px;">
+              <div class="s13-field">
+                <label class="s13-label" for="handsWinText">Текст для ввода (опц.)</label>
+                <input id="handsWinText" type="text" class="s13-input" placeholder="Привет от Сверх-13" />
+              </div>
+              <div class="s13-field">
+                <label class="s13-label" for="handsWinKey">Клавиша (опц.)</label>
+                <select id="handsWinKey" class="s13-select">
+                  <option value="">Нет</option>
+                  <option value="enter">Enter</option>
+                  <option value="tab">Tab</option>
+                  <option value="esc">Esc</option>
+                  <option value="space">Space</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="s13-btn-row">
+            <button type="button" id="btnProposeHandsAction" class="s13-action-btn">⚡ Создать карточку подтверждения</button>
+            <button type="button" id="btnHandsModalToggle" class="s13-action-btn ghost">Включить «Руки»</button>
+            <button type="button" id="btnHandsClearLog" class="s13-action-btn ghost">Очистить лог</button>
+          </div>
+          <div id="handsFormMsg" style="font-size:11.5px;color:#fbbf24;min-height:16px;"></div>
+
+          <div class="s13-field">
+            <div class="s13-label">
+              <span>Короткий лог выполненных действий</span>
+              <span id="handsLogCount">0 записей</span>
+            </div>
+            <div id="handsLogList" class="s13-hands-log-list">
+              <div class="s13-info-box">Лог пока пуст.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    backdrop.onclick = (e) => { if (e.target === backdrop) closeHandsModal(); };
+    el("closeHandsModalBtn").onclick = closeHandsModal;
+    el("handsActionType").onchange = syncHandsFormFields;
+    el("btnProposeHandsAction").onclick = submitManualHandsProposal;
+    el("btnHandsModalToggle").onclick = toggleHandsState;
+    el("btnHandsClearLog").onclick = async () => {
+      try {
+        const res = await fetch("/api/hands/log", { method: "DELETE" });
+        if (res.ok) applyHandsState(await res.json());
+      } catch {}
+    };
+    syncHandsFormFields();
+  }
+}
+
+function syncHandsFormFields() {
+  const kind = el("handsActionType")?.value || "open_path";
+  el("handsFieldsOpenPath")?.classList.toggle("hidden", kind !== "open_path");
+  el("handsFieldsRunCmd")?.classList.toggle("hidden", kind !== "run_command");
+  el("handsFieldsWinInput")?.classList.toggle("hidden", kind !== "window_input");
+}
+
+function openHandsModal() {
+  refreshHandsStatus();
+  el("s13HandsModal")?.classList.remove("hidden");
+}
+
+function closeHandsModal() {
+  el("s13HandsModal")?.classList.add("hidden");
+}
+
+function applyHandsState(data) {
+  if (!data) return;
+  state.handsEnabled = Boolean(data.enabled);
+  state.handsPending = Array.isArray(data.pending) ? data.pending : [];
+  state.handsLog = Array.isArray(data.log) ? data.log : [];
+  state.handsAllowed = data.allowed || null;
+  updateHandsToggleUI();
+  renderHandsConfirmCards();
+  renderHandsLog();
+}
+
+function updateHandsToggleUI() {
+  const btn = el("handsToggleBtn");
+  if (btn) {
+    btn.classList.remove("hands-on", "hands-off");
+    if (state.handsEnabled) {
+      btn.classList.add("hands-on");
+      btn.textContent = "[ РУКИ: ВКЛ ]";
+    } else {
+      btn.classList.add("hands-off");
+      btn.textContent = "[ РУКИ: ВЫКЛ ]";
+    }
+  }
+  const panelBtn = el("handsPanelBtn");
+  if (panelBtn) {
+    const cnt = state.handsLog.length;
+    panelBtn.textContent = cnt > 0 ? `🦾 Лог (${cnt})` : "🦾 Лог";
+  }
+  const stTxt = el("handsModalStateText");
+  if (stTxt) {
+    stTxt.textContent = state.handsEnabled ? "ВКЛ (ожидает подтверждений)" : "ВЫКЛ (заблокировано)";
+    stTxt.style.color = state.handsEnabled ? "#fcd34d" : "#94a3b8";
+  }
+  const modToggle = el("btnHandsModalToggle");
+  if (modToggle) {
+    modToggle.textContent = state.handsEnabled ? "Выключить «Руки»" : "Включить «Руки»";
+  }
+}
+
+async function refreshHandsStatus() {
+  try {
+    const res = await fetch("/api/hands/status", { cache: "no-store" });
+    if (res.ok) applyHandsState(await res.json());
+  } catch {}
+}
+
+async function toggleHandsState() {
+  try {
+    const res = await fetch("/api/hands/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !state.handsEnabled }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      applyHandsState(data);
+      setComposerHint(
+        data.enabled
+          ? "РУКИ: ВКЛ // ЛЮБОЕ ДЕЙСТВИЕ НА ПК ТОЛЬКО ПОСЛЕ ТВОЕГО ПОДТВЕРЖДЕНИЯ"
+          : "РУКИ: ВЫКЛ // ДЕЙСТВИЯ НА ПК ЗАБЛОКИРОВАНЫ"
+      );
+    }
+  } catch {}
+}
+
+async function submitManualHandsProposal() {
+  const msgEl = el("handsFormMsg");
+  if (msgEl) msgEl.textContent = "";
+  const kind = el("handsActionType").value;
+  let params = {};
+  if (kind === "open_path") {
+    params = { path: el("handsPathInput").value.trim() };
+  } else if (kind === "run_command") {
+    params = { command: el("handsCmdInput").value.trim() };
+  } else if (kind === "window_input") {
+    params = {
+      window_title: el("handsWinTitle").value.trim(),
+      click_type: el("handsWinClickType").value,
+      x: el("handsWinX").value.trim(),
+      y: el("handsWinY").value.trim(),
+      text: el("handsWinText").value,
+      key: el("handsWinKey").value,
+    };
+  }
+  try {
+    const res = await fetch("/api/hands/propose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: kind,
+        params,
+        reason: "Запрошено вручную из пульта «Руки»",
+        source: "ui",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (msgEl) msgEl.textContent = data.detail || "Действие отклонено.";
+      refreshHandsStatus();
+      return;
+    }
+    applyHandsState(data.state);
+    closeHandsModal();
+  } catch (err) {
+    if (msgEl) msgEl.textContent = "Ошибка сети: " + err.message;
+  }
+}
+
+function renderHandsConfirmCards() {
+  const host = el("s13HandsConfirmHost");
+  if (!host) return;
+  if (!state.handsPending || state.handsPending.length === 0) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    return;
+  }
+  host.classList.remove("hidden");
+  host.innerHTML = "";
+  const labels = {
+    open_path: "📂 ОТКРЫТЬ ПАПКУ / ФАЙЛ",
+    run_command: "⌨️ РАЗРЕШЁННАЯ КОМАНДА",
+    window_input: "🖱️ КЛИК / ВВОД В ОКНО",
+  };
+  state.handsPending.forEach((p) => {
+    const card = document.createElement("div");
+    card.className = "s13-hands-card";
+
+    const head = document.createElement("div");
+    head.className = "s13-hands-card-head";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = `🦾 ПОДТВЕРДИ ДЕЙСТВИЕ • ${labels[p.action] || p.action}`;
+    const ttlSpan = document.createElement("span");
+    ttlSpan.className = "s13-hands-ttl";
+    ttlSpan.dataset.expiresAt = String(p.expires_at || 0);
+    ttlSpan.textContent = `${p.remaining_sec ?? 60}с`;
+    head.append(titleSpan, ttlSpan);
+
+    const sum = document.createElement("div");
+    sum.className = "s13-hands-summary";
+    sum.textContent = p.summary || "";
+
+    const reason = document.createElement("div");
+    reason.className = "s13-hands-reason";
+    reason.textContent = p.reason ? `Причина: ${p.reason}` : "Ожидает подтверждения (Правило 1 минуты).";
+
+    const actions = document.createElement("div");
+    actions.className = "s13-hands-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "s13-btn-danger";
+    cancelBtn.textContent = "✕ Отмена";
+    cancelBtn.onclick = async () => {
+      cancelBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/hands/cancel/${encodeURIComponent(p.id)}`, { method: "POST" });
+        if (res.ok) {
+          const data = await res.json();
+          applyHandsState(data.state);
+          setComposerHint("ДЕЙСТВИЕ «РУК» ОТМЕНЕНО");
+        } else {
+          refreshHandsStatus();
+        }
+      } catch {
+        refreshHandsStatus();
+      }
+    };
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "s13-btn-confirm";
+    okBtn.textContent = "✓ Подтвердить и выполнить";
+    okBtn.onclick = async () => {
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      okBtn.textContent = "⏳ Выполняю...";
+      try {
+        const res = await fetch(`/api/hands/confirm/${encodeURIComponent(p.id)}`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          setComposerHint("РУКИ // ОШИБКА: " + (data.detail || "не удалось выполнить"));
+          refreshHandsStatus();
+          return;
+        }
+        applyHandsState(data.state);
+        setComposerHint("РУКИ // ВЫПОЛНЕНО: " + String(data.result || "").slice(0, 90));
+      } catch (err) {
+        setComposerHint("РУКИ // СБОЙ: " + err.message);
+        refreshHandsStatus();
+      }
+    };
+
+    actions.append(cancelBtn, okBtn);
+    card.append(head, sum, reason, actions);
+    host.appendChild(card);
+  });
+}
+
+function tickHandsCountdown() {
+  if (!state.handsPending || state.handsPending.length === 0) return;
+  const nowSec = Date.now() / 1000;
+  let needRefresh = false;
+  document.querySelectorAll(".s13-hands-ttl").forEach((node) => {
+    const exp = parseFloat(node.dataset.expiresAt || "0");
+    const left = Math.max(0, Math.ceil(exp - nowSec));
+    node.textContent = `${left}с`;
+    if (left <= 0) needRefresh = true;
+  });
+  if (needRefresh) refreshHandsStatus();
+}
+
+function renderHandsLog() {
+  const list = el("handsLogList");
+  const cnt = el("handsLogCount");
+  if (!list) return;
+  const items = state.handsLog || [];
+  if (cnt) cnt.textContent = `${items.length} записей`;
+  if (items.length === 0) {
+    list.innerHTML = '<div class="s13-info-box">Лог пока пуст. Включи [ РУКИ: ВКЛ ] и предложи действие.</div>';
+    return;
+  }
+  const statusMap = {
+    executed: "✓ ВЫПОЛНЕНО",
+    cancelled: "✕ ОТМЕНЕНО",
+    blocked: "⛔ ЗАБЛОКИРОВАНО",
+    expired: "⏱ ИСТЕКЛО",
+    error: "⚠ ОШИБКА",
+  };
+  list.innerHTML = "";
+  items.slice(0, 20).forEach((it) => {
+    const row = document.createElement("div");
+    row.className = "s13-hands-log-item";
+
+    const top = document.createElement("div");
+    top.className = "s13-hands-log-top";
+    const dt = new Date((it.ts || 0) * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const left = document.createElement("span");
+    left.className = `s13-log-badge-${it.status || "cancelled"}`;
+    left.textContent = `${statusMap[it.status] || it.status} • ${it.action}`;
+    const right = document.createElement("span");
+    right.style.color = "#64748b";
+    right.textContent = dt;
+    top.append(left, right);
+
+    const sum = document.createElement("div");
+    sum.style.color = "#dce9f2";
+    sum.textContent = it.summary || "";
+
+    row.append(top, sum);
+    if (it.result) {
+      const resEl = document.createElement("div");
+      resEl.className = "s13-hands-log-res";
+      resEl.textContent = it.result;
+      row.appendChild(resEl);
+    }
+    list.appendChild(row);
+  });
+}
+
 init();
 window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));
+

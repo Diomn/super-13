@@ -23,6 +23,7 @@ SNAPSHOT_FILES: List[str] = [
     "requirements.txt",
     "START_SUPER13.bat",
     "server.py",
+    "hands.py",
     "auto_sync.py",
     "static/index.html",
     "static/app.js",
@@ -161,3 +162,4 @@ def run_auto_sync(base_dir: Path) -> None:
         print(f"[Super-13] Auto-sync ({version}): {git_res}")
     except Exception as exc:
         print(f"[Super-13] Auto-sync warning: {exc}")
+
