@@ -439,6 +439,9 @@ def validate_open_path(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
     if SHELL_META_RE.search(raw_path):
         return False, "Запрещённые спецсимволы в пути.", {}
 
+    if raw_path.lower().startswith(("http://", "https://")):
+        return True, f"Открыть сайт: {raw_path}", {"path": raw_path, "is_known_app": True, "label": raw_path}
+
     resolved = resolve_popular_app(raw_path) or find_installed_windows_app(raw_path)
     if resolved:
         label, exe_path = resolved
@@ -474,8 +477,21 @@ def validate_run_command(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, A
     if not tokens:
         return False, "Пустая команда.", {}
 
+    # Если модель написала "start ..." (как в Windows cmd), аккуратно снимаем префикс "start"
+    if tokens[0].lower() == "start" and len(tokens) >= 2:
+        tokens = tokens[1:]
+        raw_cmd = " ".join(tokens)
+
     cmd_name = tokens[0].lower()
     args = tokens[1:]
+
+    # Разрешаем безопасное открытие веб-ссылок (например, https://music.yandex.ru)
+    if len(tokens) == 1 and cmd_name.startswith(("http://", "https://")):
+        return True, f"Открыть сайт: {tokens[0]}", {
+            "command": raw_cmd,
+            "mode": "gui",
+            "argv": [tokens[0]],
+        }
 
     resolved_app = (
         resolve_popular_app(raw_cmd)

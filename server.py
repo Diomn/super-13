@@ -32,7 +32,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.12.2-ALL-APPS"
+APP_VERSION = "1.12.3-HANDS-URL"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -351,6 +351,11 @@ atexit.register(_terminate_comfy_proc)
 
 def _do_shutdown() -> None:
     _terminate_comfy_proc()
+    try:
+        from auto_sync import run_auto_sync
+        run_auto_sync(BASE_DIR)
+    except Exception:
+        pass
     os._exit(0)
 
 
