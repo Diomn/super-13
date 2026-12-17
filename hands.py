@@ -9,8 +9,12 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import ctypes.wintypes as wintypes
+import io
+import struct
+import zlib
 import json
 import os
 import re
@@ -111,6 +115,204 @@ ALLOWED_KEYS = {
     "right": 0x27,
 }
 
+
+# Популярные приложения по русским и английским названиям (белый список стандартных путей Windows)
+POPULAR_APP_ALIASES: Dict[str, Dict[str, Any]] = {
+    "telegram": {
+        "label": "Telegram Desktop",
+        "candidates": [
+            r"%APPDATA%\Telegram Desktop\Telegram.exe",
+            r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe",
+            r"C:\Program Files\Telegram Desktop\Telegram.exe",
+        ],
+    },
+    "телеграм": {"alias": "telegram"},
+    "телеграмм": {"alias": "telegram"},
+    "тг": {"alias": "telegram"},
+    "chrome": {
+        "label": "Google Chrome",
+        "candidates": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+        ],
+    },
+    "хром": {"alias": "chrome"},
+    "гугл хром": {"alias": "chrome"},
+    "браузер": {"alias": "chrome"},
+    "edge": {
+        "label": "Microsoft Edge",
+        "candidates": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+    },
+    "эдж": {"alias": "edge"},
+    "блокнот": {"gui": "notepad.exe", "label": "Блокнот"},
+    "калькулятор": {"gui": "calc.exe", "label": "Калькулятор"},
+    "проводник": {"gui": "explorer.exe", "label": "Проводник"},
+    "пейнт": {"gui": "mspaint.exe", "label": "Paint"},
+    "vscode": {
+        "label": "Visual Studio Code",
+        "candidates": [
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ],
+    },
+    "код": {"alias": "vscode"},
+}
+
+
+def resolve_popular_app(raw_name: str) -> Optional[Tuple[str, str]]:
+    """Ищет популярное приложение по русскому/английскому названию в стандартных путях Windows.
+
+    Возвращает (display_label, executable_or_cmd) или None.
+    """
+    key = (raw_name or "").strip().strip('"').strip("'").lower()
+    if key not in POPULAR_APP_ALIASES:
+        return None
+    entry = POPULAR_APP_ALIASES[key]
+    if "alias" in entry:
+        entry = POPULAR_APP_ALIASES[entry["alias"]]
+    if "gui" in entry:
+        return entry["label"], entry["gui"]
+
+    candidates = entry.get("candidates", [])
+    for tpl in candidates:
+        expanded = os.path.expandvars(tpl)
+        if os.path.exists(expanded):
+            return entry["label"], expanded
+    # Если это "браузер" и Chrome не найден — пробуем Edge
+    if key == "браузер":
+        return resolve_popular_app("edge")
+    return None
+
+
+def _encode_png_rgb(width: int, height: int, rgb_bytes: bytes) -> bytes:
+    """Чистый Python-кодировщик RGB -> PNG без сторонних библиотек."""
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+    stride = width * 3
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)  # Filter type 0 (None)
+        start = y * stride
+        raw.extend(rgb_bytes[start : start + stride])
+
+    ihdr = struct.pack("!IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(raw), level=4)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", idat)
+        + _chunk(b"IEND", b"")
+    )
+
+
+def capture_screen_data_url(max_width: int = 1280) -> Optional[str]:
+    """Захватывает скриншот всего экрана Windows через ctypes GDI32/User32 (0 МБ VRAM).
+
+    Уменьшает ширину до max_width (HALFTONE StretchBlt) и возвращает data:image/...;base64,...
+    """
+    if sys.platform != "win32":
+        return None
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+    src_w = int(user32.GetSystemMetrics(0))
+    src_h = int(user32.GetSystemMetrics(1))
+    if src_w <= 0 or src_h <= 0:
+        return None
+
+    if src_w > max_width:
+        dst_w = int(max_width)
+        dst_h = max(1, int(round(src_h * (dst_w / float(src_w)))))
+    else:
+        dst_w, dst_h = src_w, src_h
+
+    hdc_screen = user32.GetDC(0)
+    if not hdc_screen:
+        return None
+    hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+    hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, dst_w, dst_h)
+    old_obj = gdi32.SelectObject(hdc_mem, hbmp)
+
+    try:
+        HALFTONE = 4
+        SRCCOPY = 0x00CC0020
+        gdi32.SetStretchBltMode(hdc_mem, HALFTONE)
+        gdi32.StretchBlt(
+            hdc_mem, 0, 0, dst_w, dst_h,
+            hdc_screen, 0, 0, src_w, src_h,
+            SRCCOPY,
+        )
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        bmi = BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmi.biWidth = dst_w
+        bmi.biHeight = -dst_h  # top-down DIB
+        bmi.biPlanes = 1
+        bmi.biBitCount = 24
+        bmi.biCompression = 0  # BI_RGB
+
+        row_stride = ((dst_w * 3 + 3) // 4) * 4
+        buf = ctypes.create_string_buffer(row_stride * dst_h)
+        lines = gdi32.GetDIBits(hdc_mem, hbmp, 0, dst_h, buf, ctypes.byref(bmi), 0)
+        if lines == 0:
+            return None
+
+        raw_bgr = buf.raw
+        # Преобразуем BGR (с выравниванием строк) в плотный RGB
+        rgb_out = bytearray(dst_w * dst_h * 3)
+        for y in range(dst_h):
+            row = raw_bgr[y * row_stride : y * row_stride + dst_w * 3]
+            dst_off = y * dst_w * 3
+            rgb_out[dst_off : dst_off + dst_w * 3 : 3] = row[2::3]
+            rgb_out[dst_off + 1 : dst_off + dst_w * 3 : 3] = row[1::3]
+            rgb_out[dst_off + 2 : dst_off + dst_w * 3 : 3] = row[0::3]
+
+        # Если Pillow доступен в окружении — жмём в лёгкий JPEG (быстрее для VLM), иначе чистый PNG
+        try:
+            from PIL import Image  # type: ignore
+
+            img = Image.frombytes("RGB", (dst_w, dst_h), bytes(rgb_out))
+            out_buf = io.BytesIO()
+            img.save(out_buf, format="JPEG", quality=82, optimize=True)
+            b64 = base64.b64encode(out_buf.getvalue()).decode("ascii")
+            return f"data:image/jpeg;base64,{b64}"
+        except Exception:
+            png_bytes = _encode_png_rgb(dst_w, dst_h, bytes(rgb_out))
+            b64 = base64.b64encode(png_bytes).decode("ascii")
+            return f"data:image/png;base64,{b64}"
+    finally:
+        gdi32.SelectObject(hdc_mem, old_obj)
+        gdi32.DeleteObject(hbmp)
+        gdi32.DeleteDC(hdc_mem)
+        user32.ReleaseDC(0, hdc_screen)
+
 HANDS_TAG_RE = re.compile(r"\[\[HANDS:\s*(\{[\s\S]*?\})\s*\]\]")
 
 
@@ -145,6 +347,11 @@ def validate_open_path(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
     if SHELL_META_RE.search(raw_path):
         return False, "Запрещённые спецсимволы в пути.", {}
 
+    resolved = resolve_popular_app(raw_path)
+    if resolved:
+        label, exe_path = resolved
+        return True, f"Открыть приложение: {label}", {"path": exe_path, "is_known_app": True, "label": label}
+
     low = raw_path.lower().replace("/", "\\")
     for pref in BLOCKED_PATH_PREFIXES:
         if low.startswith(pref.replace("/", "\\")):
@@ -177,6 +384,15 @@ def validate_run_command(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, A
 
     cmd_name = tokens[0].lower()
     args = tokens[1:]
+
+    resolved_app = resolve_popular_app(raw_cmd) or resolve_popular_app(cmd_name)
+    if resolved_app:
+        label, exe_path = resolved_app
+        return True, f"Запустить приложение: {label}", {
+            "command": raw_cmd,
+            "mode": "gui",
+            "argv": [exe_path],
+        }
 
     if cmd_name in ALLOWED_GUI_APPS:
         if len(args) > 1:
@@ -304,10 +520,27 @@ def _win32_focus_window(title_substr: str) -> Optional[str]:
         return None
     hwnd, found_title = matched[0]
     SW_RESTORE = 9
+    SW_SHOW = 5
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
-    user32.SetForegroundWindow(hwnd)
-    time.sleep(0.12)
+    else:
+        user32.ShowWindow(hwnd, SW_SHOW)
+
+    # Надёжная передача фокуса в Windows (обход ограничения SetForegroundWindow)
+    fg_hwnd = user32.GetForegroundWindow()
+    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+    attached = False
+    if fg_tid and fg_tid != cur_tid:
+        attached = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetFocus(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(fg_tid, cur_tid, False)
+    time.sleep(0.16)
     return found_title
 
 
@@ -609,6 +842,14 @@ class HandsController:
 
     def _exec_open_path(self, params: Dict[str, Any]) -> str:
         target = params["path"]
+        if params.get("is_known_app"):
+            if sys.platform != "win32":
+                raise RuntimeError("Запуск приложений поддерживается на Windows.")
+            if os.path.exists(target):
+                subprocess.Popen([target], shell=False)
+                return f"Запущено приложение: {params.get('label', target)}"
+            subprocess.Popen([target], shell=False)
+            return f"Запущено приложение: {params.get('label', target)}"
         p = Path(target)
         if not p.exists():
             raise RuntimeError(f"Путь не найден на диске: {target}")
@@ -665,3 +906,4 @@ class HandsController:
             done_steps.append(f"клавиша {params['key'].upper()}")
 
         return "Выполнено: " + ", ".join(done_steps)
+

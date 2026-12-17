@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from hands import HandsController, extract_hands_proposal
+from hands import HandsController, capture_screen_data_url, extract_hands_proposal
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -32,7 +32,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.10.4-JARVIS"
+APP_VERSION = "1.11.0-VISION-VOICE"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -258,6 +258,26 @@ def pick_local_model_to_load(preferred: str, target_family: str = "gemma") -> Op
                 return k
     return llm_keys[0]
 
+
+
+SCREEN_VISION_TRIGGERS = (
+    "на экране",
+    "посмотри экран",
+    "кто написал",
+    "кто мне написал",
+    "в телеграме",
+    "в телеграмме",
+    "прочитай с экрана",
+    "прочитай сообщение",
+    "скрин экрана",
+    "что открыто",
+    "посмотри ошибку",
+)
+
+
+def should_capture_screen(message: str) -> bool:
+    low = (message or "").lower()
+    return any(t in low for t in SCREEN_VISION_TRIGGERS)
 
 def detect_target_family(role_key: str, mode: str, message: str) -> str:
     low = (message or "").lower()
@@ -977,7 +997,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
         system_prompt += (
             " У тебя включён безопасный контур «Руки» (управление ПК с обязательным подтверждением пользователя). "
             "Если пользователь прямо просит открыть папку/файл, кликнуть/ввести текст в окно или выполнить "
-            "безопасную команду (notepad, calc, explorer, code, git status/log, lms status/ps/ls, ipconfig, tasklist), "
+            "безопасную команду (телеграм, браузер, chrome, edge, блокнот, notepad, calc, explorer, code, git status/log, lms status/ps/ls, ipconfig, tasklist), "
             "коротко объясни, что предлагаешь сделать, и в самом конце ответа добавь ровно один тег в формате: "
             '[[HANDS: {"action": "open_path", "path": "ПУТЬ", "reason": "Зачем"}]] '
             'или [[HANDS: {"action": "run_command", "command": "КОМАНДА", "reason": "Зачем"}]] '
@@ -1006,10 +1026,33 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
         user_content = req.message
 
     messages.append({"role": "user", "content": user_content})
+    need_auto_screen = (not req.image_data_url) and should_capture_screen(req.message)
 
     async def event_generator():
         nonlocal model_name
+        effective_has_image = bool(req.image_data_url)
         yield f"data: {json.dumps({'type': 'meta', 'session_id': session_id, 'role': role_key}, ensure_ascii=False)}\n\n"
+
+        if need_auto_screen:
+            yield f"data: {json.dumps({'type': 'status', 'text': '[ SYS // ЗРЕНИЕ ] Сканирую экран...'}, ensure_ascii=False)}\n\n"
+            screen_data_url = await asyncio.to_thread(capture_screen_data_url, 1280)
+            if screen_data_url:
+                effective_has_image = True
+                messages[0]["content"] += (
+                    " К сообщению приложен актуальный скриншот экрана пользователя. "
+                    "Отвечай кратко, по делу и удобным для голосовой озвучки языком (2–4 живые фразы без лишнего перечисления кнопок и интерфейса). "
+                    "Если спрашивают про Telegram или сообщения — сразу назови отправителя и суть последнего сообщения; "
+                    "если про ошибку — назови суть ошибки и главный шаг к исправлению."
+                )
+                messages[-1] = {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": req.message or "Что сейчас на экране?"},
+                        {"type": "image_url", "image_url": {"url": screen_data_url}},
+                    ],
+                }
+            else:
+                yield f"data: {json.dumps({'type': 'status', 'text': '[ SYS // ЗРЕНИЕ ] Не удалось снять скриншот экрана, отвечаю по тексту...'}, ensure_ascii=False)}\n\n"
 
         loaded = await get_loaded_models(lm_url)
 
@@ -1148,7 +1191,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 mode=req.mode,
                 user_text=req.message,
                 assistant_text=final_text,
-                has_image=bool(req.image_data_url),
+                has_image=effective_has_image,
             )
         if final_text and _hands.enabled and req.mode == "chat":
             raw_prop = extract_hands_proposal(final_text)
@@ -2439,5 +2482,6 @@ if __name__ == "__main__":
         port=port,
         reload=False,
     )
+
 
 

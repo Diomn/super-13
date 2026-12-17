@@ -106,6 +106,13 @@ const state = {
 
   settingsTab: "audio",
 
+  // Режим «Свободные руки» (Wake Word + Barge-in, 0 МБ VRAM)
+  handsFreeEnabled: localStorage.getItem("super13_hands_free") === "1",
+  handsFreeRec: null,
+  handsFreeRestartTimer: null,
+  handsFreeLastTriggerTs: 0,
+  handsFreeLastPhrase: "",
+
   // Контур «Руки» (безопасные действия на ПК)
   handsEnabled: false,
   handsPending: [],
@@ -551,6 +558,12 @@ function injectUiStyles() {
       border-color: rgba(148, 163, 184, 0.28);
       color: #94a3b8;
     }
+    .s13-pill-btn.hands-free-on {
+      border-color: rgba(46, 230, 197, 0.78);
+      background: rgba(46, 230, 197, 0.16);
+      color: #56f0ff;
+      box-shadow: 0 0 12px rgba(46, 230, 197, 0.28);
+    }
     .s13-hands-confirm-host {
       position: fixed;
       right: 18px;
@@ -718,6 +731,9 @@ async function init() {
   bindEvents();
   checkOnlineTtsOnStartup();
   setComposerHint(defaultIdleHint());
+  if (state.handsFreeEnabled) {
+    startHandsFreeListener();
+  }
   setInterval(checkHealth, 3500);
   setInterval(pollSystemProgress, 900);
   refreshHandsStatus();
@@ -857,9 +873,17 @@ function mountHeaderControls() {
   handsPanelBtn.title = "Пульт действий «Руки» и короткий лог выполненных операций";
   handsPanelBtn.onclick = openHandsModal;
 
-  wrap.append(earsBtn, ttsBtn, handsToggleBtn, handsPanelBtn, settingsBtn);
+  const handsFreeBtn = document.createElement("button");
+  handsFreeBtn.type = "button";
+  handsFreeBtn.id = "handsFreeToggleBtn";
+  handsFreeBtn.className = "s13-pill-btn hands-off";
+  handsFreeBtn.title = "Режим «Свободные руки»: фоновое ожидание позывного «Борт» / «Тринадцатый» / «Джарвис» и перебивание «Борт, стоп»";
+  handsFreeBtn.onclick = toggleHandsFreeMode;
+
+  wrap.append(earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, settingsBtn);
   cluster.insertBefore(wrap, cluster.firstChild);
   updateEarsToggleUI();
+  updateHandsFreeToggleUI();
   updateTtsToggleUI(false);
 }
 
@@ -1437,6 +1461,9 @@ async function drainTtsQueue() {
     if (!state.isRecording && !state.isTranscribing) {
       setComposerHint(defaultIdleHint());
     }
+    if (state.handsFreeEnabled && !state.handsFreeRec && !state.isRecording) {
+      setTimeout(() => { if (state.handsFreeEnabled && !state.isRecording) startHandsFreeListener(); }, 250);
+    }
   }
 }
 
@@ -1592,6 +1619,9 @@ function setComposerVoiceMode(mode, customStatus = null) {
   form.classList.remove("voice-active", "voice-processing");
 
   if (mode === "idle") {
+    if (state.handsFreeEnabled && !state.handsFreeRec) {
+      setTimeout(() => { if (state.handsFreeEnabled && !state.isRecording) startHandsFreeListener(); }, 350);
+    }
     voiceBtn.classList.remove("hidden");
     input.classList.remove("hidden");
     sendBtn.classList.remove("hidden");
@@ -1860,6 +1890,7 @@ function stopGoogleSpeechRecognition(abort = false) {
 
 async function startVoiceRecording() {
   if (state.isRecording || state.isTranscribing || state.isStreaming || state.promptRecActive) return;
+  stopHandsFreeListener(false);
   stopTtsPlayback();
 
   const useGoogle = state.sttMode === "google" && Boolean(SpeechRecognitionAPI);
@@ -3302,7 +3333,174 @@ function renderHandsLog() {
   });
 }
 
+/* === Режим «Свободные руки» (Hands-Free Wake Word + Barge-in, 0 МБ VRAM) === */
+const WAKE_WORD_RE = /(?:^|[\s,.:;!?])(борт|тринадцатый|13-й|джарвис)(?:[\s,.:;!?]+(.*))?$/i;
+const BARGE_IN_STOP_RE = /(?:борт|тринадцатый|13-й|джарвис)[\s,.:;!?]+(стоп|хватит|тихо|замолчи|остановись|пауза)\b/i;
+
+function playWakeChime(kind = "wake") {
+  try {
+    const ctx = getTtsAudioContext();
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    if (kind === "stop") {
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(300, now + 0.14);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.09, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    } else {
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.setValueAtTime(880, now + 0.08);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.09, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.23);
+    }
+  } catch {}
+}
+
+function updateHandsFreeToggleUI() {
+  const btn = el("handsFreeToggleBtn");
+  if (!btn) return;
+  btn.classList.remove("hands-free-on", "hands-off");
+  if (state.handsFreeEnabled) {
+    btn.classList.add("hands-free-on");
+    btn.textContent = "[ 👂 СВОБОДНЫЕ РУКИ: ВКЛ ]";
+  } else {
+    btn.classList.add("hands-off");
+    btn.textContent = "[ 👂 СВОБОДНЫЕ РУКИ: ВЫКЛ ]";
+  }
+}
+
+function toggleHandsFreeMode() {
+  if (!SpeechRecognitionAPI) {
+    setComposerHint("СВОБОДНЫЕ РУКИ ТРЕБУЮТ CHROME / EDGE (WEB SPEECH API)");
+    return;
+  }
+  state.handsFreeEnabled = !state.handsFreeEnabled;
+  localStorage.setItem("super13_hands_free", state.handsFreeEnabled ? "1" : "0");
+  updateHandsFreeToggleUI();
+  if (state.handsFreeEnabled) {
+    playWakeChime("wake");
+    startHandsFreeListener();
+    setComposerHint("СВОБОДНЫЕ РУКИ: ВКЛ // СКАЖИ «БОРТ, ...», «ТРИНАДЦАТЫЙ, ...» ИЛИ «ДЖАРВИС, ...»");
+  } else {
+    stopHandsFreeListener(true);
+    setComposerHint(defaultIdleHint());
+  }
+}
+
+function stopHandsFreeListener(clearTimer = true) {
+  if (clearTimer && state.handsFreeRestartTimer) {
+    clearTimeout(state.handsFreeRestartTimer);
+    state.handsFreeRestartTimer = null;
+  }
+  if (state.handsFreeRec) {
+    const rec = state.handsFreeRec;
+    state.handsFreeRec = null;
+    rec.onend = null;
+    rec.onerror = null;
+    rec.onresult = null;
+    try { rec.abort(); } catch {}
+  }
+}
+
+function handleHandsFreeTranscript(rawText, isFinal) {
+  const text = (rawText || "").trim();
+  if (!text) return;
+
+  // 1. Перебивание (Barge-in): мгновенно глушим TTS даже по промежуточному результату
+  if ((state.ttsPlaying || state.ttsQueue.length > 0) && BARGE_IN_STOP_RE.test(text)) {
+    stopTtsPlayback();
+    playWakeChime("stop");
+    state.handsFreeLastTriggerTs = Date.now();
+    setComposerHint("СВОБОДНЫЕ РУКИ // ОЗВУЧКА ОСТАНОВЛЕНА (BARGE-IN)");
+    return;
+  }
+
+  // Во время активной озвучки или стриминга игнорируем обычные фразы (защита от эха)
+  if (!isFinal || state.isStreaming || state.ttsPlaying || state.isRecording || state.promptRecActive) {
+    return;
+  }
+
+  const m = text.match(WAKE_WORD_RE);
+  if (!m) return;
+
+  const now = Date.now();
+  if (now - state.handsFreeLastTriggerTs < 1500) return;
+
+  const afterWake = normalizeVoiceTerms((m[2] || "").trim());
+  const commandText = afterWake || "На связи?";
+
+  state.handsFreeLastTriggerTs = now;
+  state.handsFreeLastPhrase = commandText;
+
+  playWakeChime("wake");
+  setComposerHint(`СВОБОДНЫЕ РУКИ // ПРИНЯТО: ${commandText.slice(0, 68)}`);
+
+  el("chatInput").value = commandText;
+  el("chatForm").requestSubmit();
+}
+
+function startHandsFreeListener() {
+  if (!state.handsFreeEnabled || !SpeechRecognitionAPI || state.isRecording || state.promptRecActive) {
+    return;
+  }
+  if (state.handsFreeRec) return;
+
+  try {
+    const rec = new SpeechRecognitionAPI();
+    rec.lang = "ru-RU";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const transcript = res[0]?.transcript || "";
+        handleHandsFreeTranscript(transcript, Boolean(res.isFinal));
+      }
+    };
+
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        state.handsFreeEnabled = false;
+        localStorage.setItem("super13_hands_free", "0");
+        updateHandsFreeToggleUI();
+        setComposerHint("СВОБОДНЫЕ РУКИ: НЕТ ДОСТУПА К МИКРОФОНУ");
+      }
+    };
+
+    rec.onend = () => {
+      state.handsFreeRec = null;
+      if (state.handsFreeEnabled && !state.isRecording && !state.promptRecActive) {
+        if (state.handsFreeRestartTimer) clearTimeout(state.handsFreeRestartTimer);
+        state.handsFreeRestartTimer = setTimeout(() => {
+          startHandsFreeListener();
+        }, 400);
+      }
+    };
+
+    state.handsFreeRec = rec;
+    rec.start();
+  } catch {
+    state.handsFreeRec = null;
+  }
+}
+
 init();
 window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));
+
 
 
