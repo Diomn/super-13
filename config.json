@@ -1,0 +1,26 @@
+{
+  "platform": "Сверх-13",
+  "version": "1.4.0-NEON",
+  "callsign": "Борт",
+  "alt_callsigns": ["Тринадцатый", "13-й"],
+  "host": "127.0.0.1",
+  "port": 8013,
+  "lm_studio": {
+    "base_url": "http://127.0.0.1:1234/v1",
+    "timeout_sec": 120,
+    "models": {
+      "bort": "local-model",
+      "quartz": "local-model",
+      "shadow": "local-model"
+    }
+  },
+  "comfyui": {
+    "base_url": "http://127.0.0.1:8188",
+    "root_dir": "G:\\AI\\StabilityMatrix"
+  },
+  "paths": {
+    "studio_dir": "G:\\AI\\VideoStudio",
+    "history_file": "data/history.json",
+    "roadmap_file": "docs/ROADMAP.md"
+  }
+}

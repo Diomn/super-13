@@ -1,0 +1,61 @@
+# === Виртуальные окружения и Python ===
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# === Личные данные, история, бэкапы и генерации ===
+data/
+backups/
+outputs/
+output/
+gallery/
+logs/
+*.log
+
+# === Веса моделей и кэши нейросетей (строго вне Git) ===
+models/
+checkpoints/
+loras/
+vae/
+*.pt
+*.pth
+*.safetensors
+*.gguf
+*.ckpt
+*.bin
+*.onnx
+*.model
+*.h5
+
+# === Временные файлы, аудио и архивы ===
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.zip
+*.7z
+*.rar
+*.wav
+*.mp3
+*.webm
+*.mp4
+*.mkv
+
+# === Секреты и локальные переменные ===
+.env
+.env.*
+secrets.json
+
+# === ОС и редакторы ===
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

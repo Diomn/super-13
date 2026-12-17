@@ -1,0 +1,35 @@
+/* === РУКАВ ДИЗАЙНА «СВЕРХ-13» (менять палитру и стиль здесь) === */
+:root {
+  /* База и фон */
+  --bg-obsidian: #050508;
+  --bg-grid-line: rgba(255, 255, 255, 0.032);
+  --bg-grid-size: 48px;
+
+  /* Стеклянные панели */
+  --glass-panel: rgba(12, 16, 22, 0.76);
+  --glass-panel-solid: #0c1016;
+  --glass-panel-hover: rgba(22, 30, 40, 0.85);
+  --glass-border: rgba(180, 225, 220, 0.12);
+  --glass-border-strong: rgba(180, 225, 220, 0.24);
+  --glass-blur: 14px;
+
+  /* Главный акцент (легко сменить на розовый #ff2a85 или янтарь #ff6b00) */
+  --accent-main: #2ee6c5;
+  --accent-secondary: #56f0ff;
+  --accent-glow: rgba(46, 230, 197, 0.35);
+  --accent-soft: rgba(46, 230, 197, 0.12);
+  --accent-line: linear-gradient(90deg, transparent, #2ee6c5, transparent);
+
+  /* Текст и статусы */
+  --text-primary: #eef6f7;
+  --text-secondary: #a8bec2;
+  --text-muted: #677d82;
+  --status-ok: #10b981;
+  --status-err: #ef4444;
+
+  /* Геометрия */
+  --radius-panel: 12px;
+  --radius-control: 8px;
+  --font-main: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}

@@ -1,0 +1,2664 @@
+const DEFAULT_TTS_VOICE = "silero:kseniya";
+const DEFAULT_TTS_PRESET = "original";
+const DEFAULT_STT_VOCAB =
+  "Сверх-13, Борт, Кварц, Тень, LM Studio, батник, промпт, ComfyUI, Silero, Whisper, VRAM, RX 7900 XT";
+
+const SpeechRecognitionAPI =
+  window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
+if (!localStorage.getItem("super13_voice_default_v158")) {
+  localStorage.setItem("super13_tts_voice", DEFAULT_TTS_VOICE);
+  localStorage.setItem("super13_voice_default_v158", "1");
+}
+if (!localStorage.getItem("super13_preset_default_v159")) {
+  localStorage.setItem("super13_tts_preset", DEFAULT_TTS_PRESET);
+  localStorage.setItem("super13_preset_default_v159", "1");
+}
+
+const MIXER_PRESETS = {
+  original: { label: "Оригинал", rate: 0.98, detune: 0, clarity: 0, metal: 0 },
+  nanosuit: { label: "Нанокостюм", rate: 0.98, detune: -95, clarity: 4.5, metal: 65 },
+  soft:     { label: "Мягкий борт", rate: 0.96, detune: -30, clarity: -2.6, metal: 0 },
+};
+
+function loadMixerState() {
+  try {
+    const raw = localStorage.getItem("super13_audio_mixer");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        rate: Number.isFinite(parsed.rate) ? parsed.rate : MIXER_PRESETS.original.rate,
+        detune: Number.isFinite(parsed.detune) ? parsed.detune : MIXER_PRESETS.original.detune,
+        clarity: Number.isFinite(parsed.clarity) ? parsed.clarity : MIXER_PRESETS.original.clarity,
+        metal: Number.isFinite(parsed.metal) ? parsed.metal : MIXER_PRESETS.original.metal,
+      };
+    }
+  } catch {}
+  return { ...MIXER_PRESETS.original };
+}
+
+if (!localStorage.getItem("super13_stt_default_v165")) {
+  localStorage.setItem("super13_stt_mode", "local");
+  localStorage.setItem("super13_stt_default_v165", "1");
+}
+
+function getInitialSttMode() {
+  const saved = localStorage.getItem("super13_stt_mode");
+  if (saved === "google" && SpeechRecognitionAPI) return "google";
+  return "local";
+}
+
+const state = {
+  config: null,
+  activeRole: "bort",
+  sessionId: null,
+  inspectImageDataUrl: null,
+  isStreaming: false,
+  isRecording: false,
+  isTranscribing: false,
+  cancelRecording: false,
+  mediaRecorder: null,
+  mediaStream: null,
+  audioChunks: [],
+  audioCtx: null,
+  analyser: null,
+  waveRafId: null,
+  recStartTs: 0,
+  timerInterval: null,
+
+  // Локальная диктовка в поля промпта (Фото / Видео)
+  promptRecActive: false,
+  promptRecTargetId: null,
+  promptRecBtnId: null,
+  promptRecRecorder: null,
+  promptRecStream: null,
+  promptRecChunks: [],
+  promptRecTimer: null,
+  promptRecStartTs: 0,
+
+  // STT («Уши»)
+  sttMode: getInitialSttMode(),
+  sttAutoFallback: localStorage.getItem("super13_stt_fallback") !== "0",
+  sttVocab: localStorage.getItem("super13_stt_vocab") || DEFAULT_STT_VOCAB,
+  sttModelName: "large-v3-turbo",
+  speechRec: null,
+  speechFinalText: "",
+  speechInterimText: "",
+  speechError: null,
+  speechEndedPromise: null,
+  speechEndedResolve: null,
+
+  // TTS («Голос» + микшер)
+  ttsEnabled: localStorage.getItem("super13_tts_enabled") !== "0",
+  ttsVoice: localStorage.getItem("super13_tts_voice") || DEFAULT_TTS_VOICE,
+  ttsPreset: localStorage.getItem("super13_tts_preset") || DEFAULT_TTS_PRESET,
+  mixer: loadMixerState(),
+  ttsGen: 0,
+  ttsQueue: [],
+  ttsPlaying: false,
+  ttsAudio: null,
+  ttsAudioUrl: null,
+  ttsAudioCtx: null,
+  ttsSourceNode: null,
+  ttsControllers: [],
+
+  settingsTab: "audio",
+};
+
+const el = (id) => document.getElementById(id);
+
+function setComposerHint(text) {
+  const hint = document.querySelector(".composer-hint");
+  if (hint) hint.textContent = text;
+}
+
+function defaultIdleHint() {
+  const earsLabel = state.sttMode === "google" ? "СЛУХ: ОНЛАЙН (GOOGLE)" : "СЛУХ: ЛОКАЛЬНЫЙ (WHISPER)";
+  return `СВЕРХ-13 // ${earsLabel} // НАЖМИ НА ВОЛНУ, ЧТОБЫ ГОВОРИТЬ`;
+}
+
+function injectUiStyles() {
+  if (el("super13-ui-styles")) return;
+  const style = document.createElement("style");
+  style.id = "super13-ui-styles";
+  style.textContent = `
+    html {
+      zoom: 1.75;
+    }
+    body, .app-shell {
+      height: calc(100vh / 1.75) !important;
+      width: calc(100vw / 1.75) !important;
+    }
+    .s13-header-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-right: 6px;
+    }
+    .s13-pill-btn {
+      background: rgba(13, 18, 28, 0.85);
+      border: 1px solid rgba(46, 230, 197, 0.28);
+      color: #a8c7d4;
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 11px;
+      font-family: inherit;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+    .s13-pill-btn:hover {
+      border-color: rgba(46, 230, 197, 0.75);
+      color: #e8fcff;
+      box-shadow: 0 0 10px rgba(46, 230, 197, 0.16);
+    }
+    .s13-pill-btn.ears-google {
+      border-color: rgba(0, 240, 255, 0.45);
+      color: #56f0ff;
+    }
+    .s13-pill-btn.ears-local {
+      border-color: rgba(138, 92, 246, 0.55);
+      color: #c9b3ff;
+    }
+    .s13-mic-inline-btn {
+      background: rgba(138, 92, 246, 0.14);
+      border: 1px solid rgba(138, 92, 246, 0.48);
+      color: #d6c4ff;
+      border-radius: 5px;
+      padding: 2px 8px;
+      font-size: 10.5px;
+      font-family: inherit;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+    .s13-mic-inline-btn:hover {
+      border-color: #c9b3ff;
+      background: rgba(138, 92, 246, 0.26);
+      color: #ffffff;
+    }
+    .s13-mic-inline-btn.recording {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: #ef4444;
+      color: #fca5a5;
+      box-shadow: 0 0 10px rgba(239, 68, 68, 0.35);
+    }
+    .s13-mic-inline-btn.decoding {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: #38bdf8;
+      color: #bae6fd;
+    }
+    .s13-progress-toast {
+      position: fixed;
+      right: 18px;
+      bottom: 84px;
+      z-index: 9500;
+      width: min(370px, 90vw);
+      background: rgba(11, 16, 27, 0.96);
+      border: 1px solid rgba(0, 240, 255, 0.42);
+      border-radius: 10px;
+      padding: 11px 14px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 18px rgba(0, 240, 255, 0.12);
+      color: #dce9f2;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .s13-progress-toast.hidden { display: none !important; }
+    .s13-prog-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      color: #56f0ff;
+      font-size: 11.5px;
+      letter-spacing: 0.04em;
+    }
+    .s13-prog-detail { color: #b4cbe0; line-height: 1.35; }
+    .s13-prog-track {
+      width: 100%;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .s13-prog-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #00f0ff, #2ee6c5);
+      border-radius: 99px;
+      transition: width 0.25s ease;
+    }
+    .s13-prog-fill.indeterminate {
+      width: 42% !important;
+      animation: s13Slide 1.3s infinite ease-in-out;
+    }
+    @keyframes s13Slide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(260%); }
+    }
+    .s13-prog-meta {
+      font-size: 11px;
+      color: #7d9ab3;
+      display: flex;
+      justify-content: space-between;
+    }
+    .s13-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(4, 7, 14, 0.76);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .s13-modal-backdrop.hidden { display: none !important; }
+    .s13-modal {
+      width: min(760px, 95vw);
+      max-height: 86vh;
+      background: #0b101b;
+      border: 1px solid rgba(46, 230, 197, 0.32);
+      border-radius: 12px;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65), 0 0 24px rgba(0, 240, 255, 0.08);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      color: #dce9f2;
+    }
+    .s13-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(46, 230, 197, 0.18);
+      background: rgba(16, 23, 38, 0.9);
+    }
+    .s13-modal-title {
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #56f0ff;
+      font-weight: 600;
+    }
+    .s13-modal-close {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #9fb3c8;
+      border-radius: 6px;
+      padding: 3px 9px;
+      cursor: pointer;
+    }
+    .s13-modal-close:hover { border-color: #ff2a85; color: #fff; }
+    .s13-modal-body {
+      display: grid;
+      grid-template-columns: 185px 1fr;
+      min-height: 360px;
+      overflow: hidden;
+    }
+    .s13-modal-nav {
+      border-right: 1px solid rgba(46, 230, 197, 0.15);
+      background: rgba(8, 12, 22, 0.85);
+      padding: 10px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .s13-nav-btn {
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      color: #8ea5ba;
+      border-radius: 7px;
+      padding: 9px 10px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .s13-nav-btn:hover { color: #e8fcff; background: rgba(46, 230, 197, 0.06); }
+    .s13-nav-btn.active {
+      color: #2ee6c5;
+      background: rgba(46, 230, 197, 0.12);
+      border-color: rgba(46, 230, 197, 0.35);
+    }
+    .s13-modal-pane {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .s13-field { display: flex; flex-direction: column; gap: 6px; }
+    .s13-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #82a0b8;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .s13-select, .s13-textarea {
+      width: 100%;
+      box-sizing: border-box;
+      background: #0f1726;
+      border: 1px solid rgba(46, 230, 197, 0.28);
+      color: #e6f4ff;
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .s13-textarea { min-height: 76px; resize: vertical; line-height: 1.45; }
+    .s13-select:focus, .s13-textarea:focus { border-color: #2ee6c5; }
+    .s13-slider-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      background: rgba(15, 23, 38, 0.65);
+      border: 1px solid rgba(46, 230, 197, 0.14);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .s13-slider-row { display: flex; flex-direction: column; gap: 4px; }
+    .s13-slider-row input[type="range"] { width: 100%; accent-color: #2ee6c5; cursor: pointer; }
+    .s13-val { color: #56f0ff; font-variant-numeric: tabular-nums; }
+    .s13-btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+    .s13-action-btn {
+      background: rgba(46, 230, 197, 0.12);
+      border: 1px solid rgba(46, 230, 197, 0.4);
+      color: #2ee6c5;
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .s13-action-btn:hover { background: rgba(46, 230, 197, 0.22); }
+    .s13-action-btn.ghost {
+      background: transparent;
+      border-color: rgba(160, 190, 215, 0.28);
+      color: #b5cbe0;
+    }
+    .s13-check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: #cde0f0;
+      cursor: pointer;
+      user-select: none;
+    }
+    .s13-check-row input { accent-color: #2ee6c5; }
+    .s13-info-box {
+      background: rgba(15, 23, 38, 0.72);
+      border: 1px solid rgba(86, 240, 255, 0.2);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #9cb8cf;
+    }
+    .s13-info-box strong { color: #56f0ff; }
+
+    /* === Вкладки «Фото» и «Видео» (Модуль «Синт») === */
+    .s13-photo-wrap {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 14px;
+      height: 100%;
+      min-height: 0;
+      padding-top: 6px;
+    }
+    .s13-photo-controls, .s13-photo-gallery-panel {
+      background: rgba(12, 16, 22, 0.78);
+      border: 1px solid rgba(180, 225, 220, 0.16);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .s13-comfy-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: rgba(8, 12, 20, 0.85);
+      border: 1px solid rgba(46, 230, 197, 0.22);
+    }
+    .s13-comfy-bar.offline { border-color: rgba(239, 68, 68, 0.45); color: #ff8e8e; }
+    .s13-comfy-bar.online { border-color: rgba(16, 185, 129, 0.45); color: #34d399; }
+    .s13-photo-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .s13-photo-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+      gap: 10px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .s13-concept-card {
+      background: rgba(8, 12, 20, 0.9);
+      border: 1px solid rgba(46, 230, 197, 0.2);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .s13-concept-card img, .s13-concept-card video {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+      cursor: pointer;
+      display: block;
+      background: #05080f;
+    }
+    .s13-video-card video, .s13-video-card img {
+      aspect-ratio: 16 / 9;
+    }
+    .s13-concept-meta {
+      padding: 7px 8px;
+      font-size: 11px;
+      color: #a8bec2;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .s13-concept-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .s13-photo-empty {
+      margin: auto;
+      text-align: center;
+      color: #7d9ab3;
+      font-size: 12.5px;
+      line-height: 1.5;
+      max-width: 340px;
+    }
+    .s13-lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      background: rgba(3, 6, 12, 0.88);
+      backdrop-filter: blur(6px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 18px;
+    }
+    .s13-lightbox.hidden { display: none !important; }
+    .s13-lightbox img, .s13-lightbox video {
+      max-width: 90%;
+      max-height: 76%;
+      border-radius: 10px;
+      border: 1px solid rgba(46, 230, 197, 0.45);
+      box-shadow: 0 18px 50px rgba(0,0,0,0.75);
+    }
+    .s13-lightbox-cap { max-width: 720px; font-size: 11.5px; color: #b8d2e6; text-align: center; }
+
+    @media (max-width: 640px) {
+      .s13-modal-body { grid-template-columns: 1fr; }
+      .s13-modal-nav { flex-direction: row; border-right: none; border-bottom: 1px solid rgba(46,230,197,0.15); }
+      .s13-slider-grid { grid-template-columns: 1fr; }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+async function init() {
+  injectUiStyles();
+  mountVoiceLiveBar();
+  mountHeaderControls();
+  mountProgressToast();
+  mountSettingsModal();
+  mountPhotoTab();
+  mountVideoTab();
+  await loadConfig();
+  await checkHealth();
+  await refreshHistory();
+  bindEvents();
+  checkOnlineTtsOnStartup();
+  setComposerHint(defaultIdleHint());
+  setInterval(checkHealth, 3500);
+  setInterval(pollSystemProgress, 900);
+  window.addEventListener("focus", checkHealth);
+}
+
+function mountProgressToast() {
+  if (el("s13ProgressToast")) return;
+  const box = document.createElement("div");
+  box.id = "s13ProgressToast";
+  box.className = "s13-progress-toast hidden";
+  box.innerHTML = `
+    <div class="s13-prog-head">
+      <span id="s13ProgTitle">ЗАГРУЗКА МОДУЛЯ</span>
+      <span id="s13ProgPct"></span>
+    </div>
+    <div id="s13ProgDetail" class="s13-prog-detail">Подготовка...</div>
+    <div class="s13-prog-track">
+      <div id="s13ProgFill" class="s13-prog-fill indeterminate"></div>
+    </div>
+    <div class="s13-prog-meta">
+      <span id="s13ProgElapsed">Прошло: 0 сек</span>
+      <span id="s13ProgEst">Обычно: ~20–45 сек (один раз)</span>
+    </div>
+  `;
+  document.body.appendChild(box);
+}
+
+async function pollSystemProgress() {
+  const toast = el("s13ProgressToast");
+  if (!toast) return;
+  try {
+    const res = await fetch("/api/system/progress", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const activeTask = [data.video, data.photo, data.silero, data.whisper].find((t) => t && t.active);
+    if (!activeTask) {
+      toast.classList.add("hidden");
+      return;
+    }
+    toast.classList.remove("hidden");
+    const isSynth = (activeTask.label || "").toLowerCase().includes("синт");
+    el("s13ProgTitle").textContent = `${isSynth ? "⚡" : "⬇"} ${(activeTask.label || "МОДУЛЬ").toUpperCase()}`;
+    el("s13ProgDetail").textContent = activeTask.detail || "Загрузка...";
+    const fill = el("s13ProgFill");
+    if (typeof activeTask.percent === "number") {
+      fill.classList.remove("indeterminate");
+      fill.style.width = `${Math.max(3, Math.min(100, activeTask.percent))}%`;
+      el("s13ProgPct").textContent = `${activeTask.percent}%`;
+    } else {
+      fill.classList.add("indeterminate");
+      el("s13ProgPct").textContent = "ЗАГРУЗКА...";
+    }
+    el("s13ProgElapsed").textContent = `Прошло: ${activeTask.elapsed_sec || 0} сек`;
+    const est = activeTask.est_sec || 30;
+    el("s13ProgEst").textContent = isSynth
+      ? `Обычно ~${est} сек`
+      : `Обычно ~${est} сек (скачивается 1 раз)`;
+  } catch {}
+}
+
+async function checkOnlineTtsOnStartup() {
+  if (!state.ttsVoice.startsWith("edge:")) return;
+  try {
+    const res = await fetch("/api/tts/status?recheck=true", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.online_tts_available && state.ttsVoice.startsWith("edge:")) {
+      state.ttsVoice = DEFAULT_TTS_VOICE;
+      syncSettingsUI();
+      setComposerHint("ОНЛАЙН-ГОЛОС НЕДОСТУПЕН // АВТОПЕРЕКЛЮЧЕНИЕ НА КСЕНИЮ (CPU)");
+    }
+  } catch {}
+}
+
+function mountHeaderControls() {
+  const cluster = document.querySelector(".status-cluster");
+  if (!cluster || el("s13HeaderControls")) return;
+
+  const wrap = document.createElement("div");
+  wrap.id = "s13HeaderControls";
+  wrap.className = "s13-header-controls";
+
+  const earsBtn = document.createElement("button");
+  earsBtn.type = "button";
+  earsBtn.id = "earsToggleBtn";
+  earsBtn.className = "s13-pill-btn";
+  earsBtn.onclick = () => {
+    if (state.sttMode === "google") {
+      setSttMode("local");
+    } else {
+      if (!SpeechRecognitionAPI) {
+        setComposerHint("GOOGLE WEB SPEECH ДОСТУПЕН В CHROME / EDGE // ОСТАЁМСЯ НА WHISPER CPU");
+        return;
+      }
+      setSttMode("google");
+    }
+  };
+
+  const ttsBtn = document.createElement("button");
+  ttsBtn.type = "button";
+  ttsBtn.id = "ttsToggleBtn";
+  ttsBtn.className = "tts-toggle-btn";
+  ttsBtn.title = "Включить или выключить автоозвучку ответов";
+  ttsBtn.onclick = () => {
+    if (state.ttsPlaying || state.ttsQueue.length > 0) {
+      stopTtsPlayback();
+      return;
+    }
+    state.ttsEnabled = !state.ttsEnabled;
+    localStorage.setItem("super13_tts_enabled", state.ttsEnabled ? "1" : "0");
+    updateTtsToggleUI(false);
+  };
+
+  const settingsBtn = document.createElement("button");
+  settingsBtn.type = "button";
+  settingsBtn.id = "openSettingsBtn";
+  settingsBtn.className = "s13-pill-btn";
+  settingsBtn.textContent = "⚙ Настройки";
+  settingsBtn.title = "Настройки голоса, микшера и ушей (STT)";
+  settingsBtn.onclick = () => openSettingsModal();
+
+  wrap.append(earsBtn, ttsBtn, settingsBtn);
+  cluster.insertBefore(wrap, cluster.firstChild);
+  updateEarsToggleUI();
+  updateTtsToggleUI(false);
+}
+
+function setSttMode(mode) {
+  state.sttMode = mode === "google" && SpeechRecognitionAPI ? "google" : "local";
+  localStorage.setItem("super13_stt_mode", state.sttMode);
+  updateEarsToggleUI();
+  syncSettingsUI();
+  if (!state.isRecording && !state.isTranscribing) {
+    setComposerHint(defaultIdleHint());
+  }
+}
+
+function updateEarsToggleUI() {
+  const btn = el("earsToggleBtn");
+  if (!btn) return;
+  btn.classList.remove("ears-google", "ears-local");
+  if (state.sttMode === "google") {
+    btn.classList.add("ears-google");
+    btn.textContent = "🎤 Слух: Онлайн";
+    btn.title = "Сейчас: быстрый онлайн-слух (Google). Нажми, чтобы переключить на Локальный (точнее, без интернета)";
+  } else {
+    btn.classList.add("ears-local");
+    btn.textContent = "🎤 Слух: Локальный";
+    btn.title = `Сейчас: локальный слух (Whisper ${state.sttModelName}, CPU, 0 МБ VRAM). Нажми, чтобы переключить на Онлайн (Google)`;
+  }
+}
+
+function updateTtsToggleUI(isSpeaking = false) {
+  const btn = el("ttsToggleBtn");
+  if (!btn) return;
+  btn.classList.remove("active", "speaking");
+  if (isSpeaking) {
+    btn.classList.add("speaking");
+    btn.textContent = "[ ■ СТОП ]";
+  } else if (state.ttsEnabled) {
+    btn.classList.add("active");
+    btn.textContent = "[ ГОЛОС: ВКЛ ]";
+  } else {
+    btn.textContent = "[ ГОЛОС: ВЫКЛ ]";
+  }
+}
+
+function mountSettingsModal() {
+  if (el("s13SettingsModal")) return;
+  const backdrop = document.createElement("div");
+  backdrop.id = "s13SettingsModal";
+  backdrop.className = "s13-modal-backdrop hidden";
+  backdrop.innerHTML = `
+    <div class="s13-modal" role="dialog" aria-modal="true">
+      <div class="s13-modal-head">
+        <span class="s13-modal-title">⚙ Настройки // Бортовой комплекс «Сверх-13»</span>
+        <button type="button" id="closeSettingsBtn" class="s13-modal-close">✕</button>
+      </div>
+      <div class="s13-modal-body">
+        <div class="s13-modal-nav">
+          <button type="button" class="s13-nav-btn active" data-stab="audio">01 // Аудио</button>
+          <button type="button" class="s13-nav-btn" data-stab="ears">02 // Слух (Микрофон)</button>
+        </div>
+
+        <div id="settingsPaneAudio" class="s13-modal-pane">
+          <div class="s13-field">
+            <label class="s13-label" for="ttsVoiceSelect">Диктор (озвучка ответов)</label>
+            <select id="ttsVoiceSelect" class="s13-select"></select>
+          </div>
+
+          <div class="s13-field">
+            <label class="s13-label" for="ttsPresetSelect">Профиль звучания (Web Audio API, 0 МБ VRAM)</label>
+            <select id="ttsPresetSelect" class="s13-select">
+              <option value="original">Оригинал (чистый)</option>
+              <option value="nanosuit">Нанокостюм</option>
+              <option value="soft">Мягкий борт</option>
+              <option value="custom">Свой (микшер)</option>
+            </select>
+          </div>
+
+          <div class="s13-slider-grid">
+            <div class="s13-slider-row">
+              <div class="s13-label"><span>Темп речи</span><span id="valRate" class="s13-val">0.98x</span></div>
+              <input id="mixRate" type="range" min="0.80" max="1.20" step="0.01" value="0.98" />
+            </div>
+            <div class="s13-slider-row">
+              <div class="s13-label"><span>Тон (центы)</span><span id="valDetune" class="s13-val">0</span></div>
+              <input id="mixDetune" type="range" min="-250" max="250" step="5" value="0" />
+            </div>
+            <div class="s13-slider-row">
+              <div class="s13-label"><span>Мягкость / Чёткость</span><span id="valClarity" class="s13-val">0.0 дБ</span></div>
+              <input id="mixClarity" type="range" min="-6" max="6" step="0.2" value="0" />
+            </div>
+            <div class="s13-slider-row">
+              <div class="s13-label"><span>Металл / Костюм</span><span id="valMetal" class="s13-val">0%</span></div>
+              <input id="mixMetal" type="range" min="0" max="100" step="5" value="0" />
+            </div>
+          </div>
+
+          <div class="s13-btn-row">
+            <button type="button" id="btnTestVoice" class="s13-action-btn">▶ Тест голоса</button>
+            <button type="button" id="btnResetAudio" class="s13-action-btn ghost">↺ Оригинал</button>
+            <button type="button" id="btnCopyMixer" class="s13-action-btn ghost">Копировать цифры</button>
+          </div>
+        </div>
+
+        <div id="settingsPaneEars" class="s13-modal-pane hidden">
+          <div class="s13-field">
+            <label class="s13-label" for="sttModeSelect">Движок распознавания речи</label>
+            <select id="sttModeSelect" class="s13-select">
+              <option value="google">Онлайн (Google — мгновенно через интернет)</option>
+              <option value="local">Локальный (Whisper CPU — точнее, без интернета)</option>
+            </select>
+          </div>
+
+          <label class="s13-check-row">
+            <input type="checkbox" id="sttFallbackCheck" />
+            <span>Авторезерв на локальный Whisper, если Google недоступен или вернул пустоту</span>
+          </label>
+
+          <div class="s13-field">
+            <label class="s13-label" for="sttVocabInput">
+              <span>Словарь терминов (initial_prompt + автокоррекция)</span>
+            </label>
+            <textarea id="sttVocabInput" class="s13-textarea" placeholder="Сверх-13, Борт, Кварц, Тень..."></textarea>
+          </div>
+
+          <div class="s13-btn-row">
+            <button type="button" id="btnPreloadWhisper" class="s13-action-btn">⬇ Скачать / прогреть Whisper сейчас</button>
+            <button type="button" id="btnResetVocab" class="s13-action-btn ghost">↺ Сбросить словарь</button>
+          </div>
+
+          <div id="sttStatusBox" class="s13-info-box">
+            <strong>Локальный резерв:</strong> faster-whisper <code>large-v3-turbo</code> • CPU int8 • 0 МБ VRAM.<br/>
+            Нажми «Скачать / прогреть Whisper сейчас», чтобы загрузить модель заранее с живым индикатором.
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  backdrop.onclick = (e) => { if (e.target === backdrop) closeSettingsModal(); };
+  el("closeSettingsBtn").onclick = closeSettingsModal;
+
+  backdrop.querySelectorAll(".s13-nav-btn").forEach((btn) => {
+    btn.onclick = () => {
+      state.settingsTab = btn.dataset.stab;
+      syncSettingsTabs();
+    };
+  });
+
+  el("ttsVoiceSelect").onchange = (e) => {
+    state.ttsVoice = e.target.value;
+    localStorage.setItem("super13_tts_voice", state.ttsVoice);
+    if (state.ttsEnabled) {
+      stopTtsPlayback();
+      enqueueTts("Голосовой профиль обновлён. На связи.", true, true);
+    }
+  };
+
+  el("ttsPresetSelect").onchange = (e) => {
+    const val = e.target.value;
+    state.ttsPreset = val;
+    localStorage.setItem("super13_tts_preset", val);
+    if (MIXER_PRESETS[val]) {
+      state.mixer = { ...MIXER_PRESETS[val] };
+      delete state.mixer.label;
+      saveMixerState();
+    }
+    syncSettingsUI();
+  };
+
+  const bindSlider = (id, key) => {
+    el(id).oninput = (e) => {
+      state.mixer[key] = parseFloat(e.target.value);
+      state.ttsPreset = "custom";
+      localStorage.setItem("super13_tts_preset", "custom");
+      saveMixerState();
+      syncSettingsUI();
+    };
+  };
+  bindSlider("mixRate", "rate");
+  bindSlider("mixDetune", "detune");
+  bindSlider("mixClarity", "clarity");
+  bindSlider("mixMetal", "metal");
+
+  el("btnTestVoice").onclick = () => {
+    stopTtsPlayback();
+    enqueueTts("Борт на связи. Проверка акустического канала Сверх-13.", true, false);
+  };
+
+  el("btnResetAudio").onclick = () => {
+    state.ttsPreset = "original";
+    localStorage.setItem("super13_tts_preset", "original");
+    state.mixer = { ...MIXER_PRESETS.original };
+    delete state.mixer.label;
+    saveMixerState();
+    syncSettingsUI();
+  };
+
+  el("btnCopyMixer").onclick = async () => {
+    const txt = `rate=${state.mixer.rate.toFixed(2)}, detune=${state.mixer.detune}, clarity=${state.mixer.clarity.toFixed(1)}, metal=${state.mixer.metal}`;
+    try {
+      await navigator.clipboard.writeText(txt);
+      el("btnCopyMixer").textContent = "✓ Скопировано";
+      setTimeout(() => { el("btnCopyMixer").textContent = "Копировать цифры"; }, 1400);
+    } catch {}
+  };
+
+  el("sttModeSelect").onchange = (e) => {
+    const val = e.target.value;
+    if (val === "google" && !SpeechRecognitionAPI) {
+      setComposerHint("GOOGLE WEB SPEECH НЕ ПОДДЕРЖИВАЕТСЯ В ЭТОМ БРАУЗЕРЕ // ВЫБРАН WHISPER");
+      setSttMode("local");
+      return;
+    }
+    setSttMode(val);
+  };
+
+  el("sttFallbackCheck").onchange = (e) => {
+    state.sttAutoFallback = e.target.checked;
+    localStorage.setItem("super13_stt_fallback", state.sttAutoFallback ? "1" : "0");
+  };
+
+  el("sttVocabInput").oninput = (e) => {
+    state.sttVocab = e.target.value;
+    localStorage.setItem("super13_stt_vocab", state.sttVocab);
+  };
+
+  el("btnPreloadWhisper").onclick = async () => {
+    const btn = el("btnPreloadWhisper");
+    btn.disabled = true;
+    btn.textContent = "⏳ Загрузка запущена...";
+    try {
+      await fetch("/api/stt/preload", { method: "POST" });
+      await pollSystemProgress();
+    } catch {}
+    setTimeout(() => {
+      btn.disabled = false;
+      btn.textContent = "⬇ Скачать / прогреть Whisper сейчас";
+    }, 2000);
+  };
+
+  el("btnResetVocab").onclick = () => {
+    state.sttVocab = DEFAULT_STT_VOCAB;
+    localStorage.setItem("super13_stt_vocab", state.sttVocab);
+    syncSettingsUI();
+  };
+
+  syncSettingsUI();
+}
+
+function saveMixerState() {
+  localStorage.setItem("super13_audio_mixer", JSON.stringify(state.mixer));
+}
+
+function syncSettingsTabs() {
+  const modal = el("s13SettingsModal");
+  if (!modal) return;
+  modal.querySelectorAll(".s13-nav-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.stab === state.settingsTab);
+  });
+  el("settingsPaneAudio").classList.toggle("hidden", state.settingsTab !== "audio");
+  el("settingsPaneEars").classList.toggle("hidden", state.settingsTab !== "ears");
+}
+
+function syncSettingsUI() {
+  if (!el("s13SettingsModal")) return;
+  const voiceSel = el("ttsVoiceSelect");
+  if (voiceSel && voiceSel.options.length > 0) voiceSel.value = state.ttsVoice;
+  el("ttsPresetSelect").value = state.ttsPreset;
+  el("mixRate").value = state.mixer.rate;
+  el("valRate").textContent = `${state.mixer.rate.toFixed(2)}x`;
+  el("mixDetune").value = state.mixer.detune;
+  el("valDetune").textContent = `${state.mixer.detune}`;
+  el("mixClarity").value = state.mixer.clarity;
+  el("valClarity").textContent = `${state.mixer.clarity >= 0 ? "+" : ""}${state.mixer.clarity.toFixed(1)} дБ`;
+  el("mixMetal").value = state.mixer.metal;
+  el("valMetal").textContent = `${state.mixer.metal}%`;
+
+  const sttSel = el("sttModeSelect");
+  if (!SpeechRecognitionAPI) {
+    sttSel.querySelector('option[value="google"]').textContent =
+      "Google Web Speech API (недоступно в этом браузере)";
+  }
+  sttSel.value = state.sttMode;
+  el("sttFallbackCheck").checked = state.sttAutoFallback;
+  if (document.activeElement !== el("sttVocabInput")) {
+    el("sttVocabInput").value = state.sttVocab;
+  }
+  syncSettingsTabs();
+}
+
+async function openSettingsModal() {
+  syncSettingsUI();
+  el("s13SettingsModal").classList.remove("hidden");
+  try {
+    const res = await fetch("/api/stt/status", { cache: "no-store" });
+    if (res.ok) {
+      const info = await res.json();
+      state.sttModelName = info.model || state.sttModelName;
+      updateEarsToggleUI();
+      const box = el("sttStatusBox");
+      if (box) {
+        const readyLabel = info.loaded
+          ? "✓ загружена в RAM и готова"
+          : info.loading
+            ? "⏳ скачивается / загружается прямо сейчас..."
+            : "ожидает первого запуска (или нажми кнопку выше, чтобы скачать заранее)";
+        box.innerHTML =
+          `<strong>Локальный резерв:</strong> faster-whisper <code>${state.sttModelName}</code> • CPU int8 • 0 МБ VRAM.<br/>` +
+          `Статус: ${readyLabel}.`;
+      }
+    }
+  } catch {}
+}
+
+function closeSettingsModal() {
+  const modal = el("s13SettingsModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function populateVoices(voices) {
+  const select = el("ttsVoiceSelect");
+  if (!select) return;
+  const list = voices && voices.length ? voices : [
+    { id: "silero:kseniya", label: "Ксения • Костюм (Офлайн CPU)" },
+    { id: "edge:ru-RU-DmitryNeural", label: "Дмитрий • Онлайн (Муж.)" },
+    { id: "edge:ru-RU-SvetlanaNeural", label: "Светлана • Онлайн (Жен.)" },
+  ];
+  select.innerHTML = "";
+  list.forEach((v) => {
+    const opt = document.createElement("option");
+    opt.value = v.id;
+    opt.textContent = v.label;
+    select.appendChild(opt);
+  });
+  if (list.some((v) => v.id === state.ttsVoice)) {
+    select.value = state.ttsVoice;
+  } else {
+    state.ttsVoice = DEFAULT_TTS_VOICE;
+    localStorage.setItem("super13_tts_voice", state.ttsVoice);
+    select.value = state.ttsVoice;
+  }
+}
+
+function getTtsAudioContext() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!state.ttsAudioCtx || state.ttsAudioCtx.state === "closed") {
+    state.ttsAudioCtx = new AudioCtx();
+  }
+  if (state.ttsAudioCtx.state === "suspended") {
+    state.ttsAudioCtx.resume().catch(() => {});
+  }
+  return state.ttsAudioCtx;
+}
+
+function stopTtsPlayback() {
+  state.ttsGen += 1;
+  state.ttsQueue = [];
+  state.ttsPlaying = false;
+  state.ttsControllers.forEach((c) => { try { c.abort(); } catch {} });
+  state.ttsControllers = [];
+  if (state.ttsSourceNode) {
+    try {
+      state.ttsSourceNode.onended = null;
+      state.ttsSourceNode.stop();
+      state.ttsSourceNode.disconnect();
+    } catch {}
+    state.ttsSourceNode = null;
+  }
+  if (state.ttsAudio) {
+    state.ttsAudio.pause();
+    state.ttsAudio.currentTime = 0;
+    state.ttsAudio = null;
+  }
+  if (state.ttsAudioUrl) {
+    URL.revokeObjectURL(state.ttsAudioUrl);
+    state.ttsAudioUrl = null;
+  }
+  updateTtsToggleUI(false);
+  if (!state.isRecording && !state.isTranscribing) {
+    setComposerHint(defaultIdleHint());
+  }
+}
+
+async function playTtsBlobWithDsp(blob, voiceUsed, myGen) {
+  const m = state.mixer;
+  const isClean = Math.abs(m.detune) < 1 && Math.abs(m.clarity) < 0.05 && m.metal < 1;
+
+  try {
+    const ctx = getTtsAudioContext();
+    if (ctx.state === "suspended") await ctx.resume();
+    const arrayBuf = await blob.arrayBuffer();
+    if (state.ttsGen !== myGen) return;
+    const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
+    if (state.ttsGen !== myGen) return;
+
+    await new Promise((resolve) => {
+      if (state.ttsGen !== myGen) return resolve();
+
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuf;
+      source.playbackRate.value = m.rate || 1.0;
+      source.detune.value = m.detune || 0;
+      state.ttsSourceNode = source;
+
+      const nodesToDisconnect = [source];
+
+      if (isClean) {
+        source.connect(ctx.destination);
+      } else {
+        const presence = ctx.createBiquadFilter();
+        presence.type = "peaking";
+        presence.frequency.value = m.clarity >= 0 ? 2800 : 3400;
+        presence.Q.value = 1.3;
+        presence.gain.value = m.clarity;
+
+        const warmth = ctx.createBiquadFilter();
+        warmth.type = "lowshelf";
+        warmth.frequency.value = 220;
+        warmth.gain.value = m.clarity < 0 ? Math.min(3.5, Math.abs(m.clarity)) : 0;
+
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -18;
+        comp.knee.value = 16;
+        comp.ratio.value = 3.2;
+        comp.attack.value = 0.008;
+        comp.release.value = 0.14;
+
+        source.connect(presence);
+        presence.connect(warmth);
+
+        if (m.metal >= 1) {
+          const metalFrac = Math.min(1, m.metal / 100);
+          const dryGain = ctx.createGain();
+          dryGain.gain.value = 1.0 - metalFrac * 0.15;
+
+          const delay = ctx.createDelay(0.1);
+          delay.delayTime.value = 0.017;
+
+          const metalBp = ctx.createBiquadFilter();
+          metalBp.type = "bandpass";
+          metalBp.frequency.value = 1850;
+          metalBp.Q.value = 1.2;
+
+          const feedback = ctx.createGain();
+          feedback.gain.value = 0.1 + metalFrac * 0.24;
+
+          const wetGain = ctx.createGain();
+          wetGain.gain.value = metalFrac * 0.32;
+
+          warmth.connect(dryGain);
+          dryGain.connect(comp);
+
+          warmth.connect(delay);
+          delay.connect(metalBp);
+          metalBp.connect(feedback);
+          feedback.connect(delay);
+          metalBp.connect(wetGain);
+          wetGain.connect(comp);
+
+          nodesToDisconnect.push(dryGain, delay, metalBp, feedback, wetGain);
+        } else {
+          warmth.connect(comp);
+        }
+
+        const outGain = ctx.createGain();
+        outGain.gain.value = 1.06;
+        comp.connect(outGain);
+        outGain.connect(ctx.destination);
+        nodesToDisconnect.push(presence, warmth, comp, outGain);
+      }
+
+      source.onended = () => {
+        if (state.ttsSourceNode === source) state.ttsSourceNode = null;
+        nodesToDisconnect.forEach((n) => { try { n.disconnect(); } catch {} });
+        resolve();
+      };
+
+      updateTtsToggleUI(true);
+      setComposerHint("АКУСТИЧЕСКИЙ ВЫВОД АКТИВЕН // НАЖМИ [ ■ СТОП ] ЧТОБЫ ПРЕРВАТЬ");
+      source.start(0);
+    });
+  } catch {
+    await new Promise((resolve) => {
+      if (state.ttsGen !== myGen) return resolve();
+      const url = URL.createObjectURL(blob);
+      state.ttsAudioUrl = url;
+      const audio = new Audio(url);
+      audio.playbackRate = m.rate || 1.0;
+      state.ttsAudio = audio;
+      const finish = () => {
+        if (state.ttsAudio === audio) state.ttsAudio = null;
+        if (state.ttsAudioUrl === url) {
+          URL.revokeObjectURL(url);
+          state.ttsAudioUrl = null;
+        }
+        resolve();
+      };
+      audio.onplay = () => {
+        updateTtsToggleUI(true);
+        setComposerHint("АКУСТИЧЕСКИЙ ВЫВОД АКТИВЕН // НАЖМИ [ ■ СТОП ] ЧТОБЫ ПРЕРВАТЬ");
+      };
+      audio.onended = finish;
+      audio.onerror = finish;
+      audio.play().catch(finish);
+    });
+  }
+}
+
+function enqueueTts(sentence, force = false, forceOnlineCheck = false) {
+  const clean = (sentence || "").trim();
+  if (!clean || (!state.ttsEnabled && !force)) return;
+
+  const gen = state.ttsGen;
+  const controller = new AbortController();
+  state.ttsControllers.push(controller);
+
+  const fetchPromise = fetch("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: clean,
+      voice: state.ttsVoice,
+      force_online_check: forceOnlineCheck,
+    }),
+    signal: controller.signal,
+  })
+    .then(async (res) => {
+      if (!res.ok || res.status === 204) return null;
+      const voiceUsed = res.headers.get("X-TTS-Voice-Used") || state.ttsVoice;
+      if (res.headers.get("X-TTS-Fallback") === "1") {
+        state.ttsVoice = DEFAULT_TTS_VOICE;
+        syncSettingsUI();
+      }
+      const blob = await res.blob();
+      return { blob, voiceUsed };
+    })
+    .catch(() => null);
+
+  state.ttsQueue.push({ gen, fetchPromise });
+  if (!state.ttsPlaying) drainTtsQueue();
+}
+
+async function drainTtsQueue() {
+  if (state.ttsPlaying) return;
+  state.ttsPlaying = true;
+  const myGen = state.ttsGen;
+
+  while (state.ttsQueue.length > 0 && state.ttsGen === myGen) {
+    const item = state.ttsQueue.shift();
+    if (!item || item.gen !== myGen) continue;
+    const result = await item.fetchPromise;
+    if (!result || !result.blob || state.ttsGen !== myGen) continue;
+    await playTtsBlobWithDsp(result.blob, result.voiceUsed, myGen);
+  }
+
+  if (state.ttsGen === myGen) {
+    state.ttsPlaying = false;
+    updateTtsToggleUI(false);
+    if (!state.isRecording && !state.isTranscribing) {
+      setComposerHint(defaultIdleHint());
+    }
+  }
+}
+
+function normalizeVoiceTerms(text) {
+  let out = (text || "").trim();
+  if (!out) return "";
+
+  const rules = [
+    [/\bсверх[\s-]?13\b/gi, "Сверх-13"],
+    [/\bсверх\s+тринадцат[ььяи]\b/gi, "Сверх-13"],
+    [/\b(?:лм|эл\s*эм|lm)\s*студи[ояию]\b/gi, "LM Studio"],
+    [/\b(?:комфи|comfy)\s*(?:юай|ю\s*ай|уай|ай|ui)\b/gi, "ComfyUI"],
+    [/\bсилеро\b/gi, "Silero"],
+    [/\bвисп[еэ]р\b/gi, "Whisper"],
+    [/\bв\s*рам\b/gi, "VRAM"],
+  ];
+  for (const [pattern, replacement] of rules) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/* === Локальная голосовая диктовка (CPU Whisper) прямо в поля промпта «Фото» и «Видео» === */
+async function togglePromptDictation(textareaId, btnId, statusId) {
+  const btn = el(btnId);
+  const ta = el(textareaId);
+  const st = statusId ? el(statusId) : null;
+  if (!btn || !ta) return;
+
+  // Если уже идёт запись на этой кнопке — останавливаем и декодируем
+  if (state.promptRecActive && state.promptRecBtnId === btnId) {
+    state.promptRecActive = false;
+    if (state.promptRecTimer) {
+      clearInterval(state.promptRecTimer);
+      state.promptRecTimer = null;
+    }
+    btn.classList.remove("recording");
+    btn.classList.add("decoding");
+    btn.textContent = "⏳ Расшифровка...";
+    if (state.promptRecRecorder && state.promptRecRecorder.state !== "inactive") {
+      state.promptRecRecorder.stop();
+    }
+    return;
+  }
+
+  // Защита от конфликта микрофона (если идёт запись в чате или в другой вкладке)
+  if (state.isRecording || state.isTranscribing || state.promptRecActive) {
+    if (st) st.textContent = "Микрофон уже занят другой записью — сначала останови её.";
+    return;
+  }
+
+  stopTtsPlayback();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.promptRecStream = stream;
+    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : "audio/webm";
+    const recorder = new MediaRecorder(stream, { mimeType });
+    state.promptRecRecorder = recorder;
+    state.promptRecChunks = [];
+    state.promptRecActive = true;
+    state.promptRecTargetId = textareaId;
+    state.promptRecBtnId = btnId;
+    state.promptRecStartTs = Date.now();
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) state.promptRecChunks.push(e.data);
+    };
+
+    recorder.onstop = async () => {
+      if (state.promptRecStream) {
+        state.promptRecStream.getTracks().forEach((t) => t.stop());
+        state.promptRecStream = null;
+      }
+      const blob = new Blob(state.promptRecChunks, { type: mimeType });
+      state.promptRecChunks = [];
+      try {
+        pollSystemProgress();
+        const form = new FormData();
+        form.append("audio", blob, "prompt_voice.webm");
+        if (state.sttVocab && state.sttVocab.trim()) {
+          form.append("vocab", state.sttVocab.trim());
+        }
+        const res = await fetch("/api/stt", { method: "POST", body: form });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Ошибка STT");
+        const clean = normalizeVoiceTerms(data.text || "");
+        if (clean) {
+          const prev = ta.value.trim();
+          ta.value = prev ? `${prev} ${clean}` : clean;
+          ta.focus();
+          if (st) st.textContent = "Текст вставлен в поле промпта (генерация не запущена).";
+        } else if (st) {
+          st.textContent = "Сигнал пуст — попробуй сказать чуть громче.";
+        }
+      } catch (err) {
+        if (st) st.textContent = "Ошибка диктовки: " + err.message;
+      } finally {
+        btn.classList.remove("recording", "decoding");
+        btn.textContent = "🎤 Надиктовать";
+        state.promptRecTargetId = null;
+        state.promptRecBtnId = null;
+        state.promptRecRecorder = null;
+      }
+    };
+
+    recorder.start();
+    btn.classList.add("recording");
+    btn.textContent = "⏹ Стоп 0:00";
+    if (st) st.textContent = "Слушаю (локальный Whisper CPU)... Нажми «⏹ Стоп», когда закончишь.";
+    state.promptRecTimer = setInterval(() => {
+      if (state.promptRecActive && state.promptRecBtnId === btnId) {
+        btn.textContent = `⏹ Стоп ${formatTimer(Date.now() - state.promptRecStartTs)}`;
+      }
+    }, 250);
+  } catch {
+    if (st) st.textContent = "Нет доступа к микрофону — проверь разрешения браузера.";
+  }
+}
+
+function mountVoiceLiveBar() {
+  const form = el("chatForm");
+  if (!form || el("voiceLiveBar")) return;
+
+  const bar = document.createElement("div");
+  bar.id = "voiceLiveBar";
+  bar.className = "voice-live-bar hidden";
+  bar.innerHTML = `
+    <div id="voiceLiveStatus" class="voice-live-status">
+      <span class="voice-rec-dot"></span>
+      <span id="voiceStatusText">АКУСТИКА 0:00</span>
+    </div>
+    <canvas id="voiceWaveCanvas" class="voice-wave-canvas"></canvas>
+    <div id="voiceLiveActions" class="voice-live-actions">
+      <button type="button" id="voiceCancelBtn" class="voice-cancel-btn" title="Отменить запись (Esc)">✕ Отмена</button>
+      <button type="button" id="voiceDoneBtn" class="voice-send-btn" title="Отправить голос (Enter)">Отправить ↑</button>
+    </div>
+  `;
+  form.appendChild(bar);
+}
+
+function setComposerVoiceMode(mode, customStatus = null) {
+  const form = el("chatForm");
+  const voiceBtn = el("voiceStubBtn");
+  const input = el("chatInput");
+  const sendBtn = el("sendBtn");
+  const liveBar = el("voiceLiveBar");
+  const statusPill = el("voiceLiveStatus");
+  const statusText = el("voiceStatusText");
+  const actions = el("voiceLiveActions");
+
+  form.classList.remove("voice-active", "voice-processing");
+
+  if (mode === "idle") {
+    voiceBtn.classList.remove("hidden");
+    input.classList.remove("hidden");
+    sendBtn.classList.remove("hidden");
+    liveBar.classList.add("hidden");
+    statusPill.classList.remove("processing");
+    actions.classList.remove("hidden");
+    setComposerHint(defaultIdleHint());
+  } else if (mode === "recording") {
+    form.classList.add("voice-active");
+    voiceBtn.classList.add("hidden");
+    input.classList.add("hidden");
+    sendBtn.classList.add("hidden");
+    liveBar.classList.remove("hidden");
+    statusPill.classList.remove("processing");
+    actions.classList.remove("hidden");
+    const prefix = state.sttMode === "google" ? "GOOGLE" : "WHISPER";
+    statusText.textContent = `${prefix} 0:00`;
+    setComposerHint(`${prefix} СЛУШАЕТ // ENTER — ПЕРЕДАТЬ, ESC — СБРОС`);
+  } else if (mode === "processing") {
+    form.classList.add("voice-processing");
+    voiceBtn.classList.add("hidden");
+    input.classList.add("hidden");
+    sendBtn.classList.add("hidden");
+    liveBar.classList.remove("hidden");
+    statusPill.classList.add("processing");
+    actions.classList.add("hidden");
+    statusText.textContent = customStatus || "ДЕКОДИРУЮ...";
+    setComposerHint(
+      customStatus
+        ? `${customStatus} // FASTER-WHISPER (${state.sttModelName.toUpperCase()}, CPU)`
+        : `ДЕКОДИРОВАНИЕ НА CPU (FASTER-WHISPER ${state.sttModelName.toUpperCase()})...`
+    );
+  }
+}
+
+function formatTimer(ms) {
+  const totalSec = Math.floor(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = String(totalSec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function startLiveWaveform(stream) {
+  stopLiveWaveform();
+  const canvas = el("voiceWaveCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  state.audioCtx = new AudioCtx();
+  const source = state.audioCtx.createMediaStreamSource(stream);
+  state.analyser = state.audioCtx.createAnalyser();
+  state.analyser.fftSize = 256;
+  state.analyser.smoothingTimeConstant = 0.82;
+  source.connect(state.analyser);
+
+  const timeData = new Uint8Array(state.analyser.fftSize);
+  let smoothAmp = 0.08;
+  let phase = 0;
+
+  const halfSteps = 44;
+  const pulseTrail = new Float32Array(halfSteps).fill(0.08);
+
+  const layers = [
+    { freq: 4.2, speed: 1.0,  ampMul: 1.0,  width: 2.2, alpha: 0.96, cMid: "#00f0ff", cEdge: "#2ee6c5", glow: "#00f0ff" },
+    { freq: 6.0, speed: 1.35, ampMul: 0.68, width: 1.5, alpha: 0.72, cMid: "#ff2a85", cEdge: "#8a5cf6", glow: "#ff2a85" },
+    { freq: 2.6, speed: 0.7,  ampMul: 0.45, width: 1.1, alpha: 0.5,  cMid: "#56f0ff", cEdge: "#00f0ff", glow: "#56f0ff" },
+  ];
+
+  const render = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(140, Math.floor(rect.width));
+    const h = Math.max(32, Math.floor(rect.height));
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    let targetAmp = 0.14;
+    if (state.analyser && state.isRecording) {
+      state.analyser.getByteTimeDomainData(timeData);
+      let sumSq = 0;
+      for (let i = 0; i < timeData.length; i++) {
+        const v = (timeData[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / timeData.length);
+      targetAmp = Math.min(1.0, 0.09 + rms * 5.8);
+    } else if (state.isTranscribing) {
+      targetAmp = 0.34 + 0.16 * Math.sin(performance.now() * 0.008);
+    }
+
+    const lerp = targetAmp > smoothAmp ? 0.3 : 0.12;
+    smoothAmp += (targetAmp - smoothAmp) * lerp;
+
+    for (let i = halfSteps - 1; i > 0; i--) {
+      pulseTrail[i] = pulseTrail[i - 1] * 0.975;
+    }
+    pulseTrail[0] = smoothAmp;
+    phase += state.isRecording ? 0.11 + smoothAmp * 0.08 : 0.15;
+
+    const midX = w / 2;
+    const midY = h / 2;
+    const maxH = h * 0.45;
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(46, 230, 197, 0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(w, midY);
+    ctx.stroke();
+
+    const tickStep = Math.max(16, Math.floor(w / 22));
+    ctx.strokeStyle = "rgba(86, 240, 255, 0.14)";
+    for (let dx = tickStep; dx < midX - 8; dx += tickStep) {
+      const th = dx % (tickStep * 2) === 0 ? 4 : 2;
+      ctx.beginPath();
+      ctx.moveTo(midX - dx, midY - th);
+      ctx.lineTo(midX - dx, midY + th);
+      ctx.moveTo(midX + dx, midY - th);
+      ctx.lineTo(midX + dx, midY + th);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    layers.forEach((layer, idx) => {
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0.0, "rgba(0, 240, 255, 0)");
+      grad.addColorStop(0.22, layer.cEdge);
+      grad.addColorStop(0.5, layer.cMid);
+      grad.addColorStop(0.78, layer.cEdge);
+      grad.addColorStop(1.0, "rgba(0, 240, 255, 0)");
+
+      ctx.save();
+      ctx.strokeStyle = grad;
+      ctx.globalAlpha = layer.alpha;
+      ctx.lineWidth = layer.width;
+      ctx.lineCap = "round";
+      ctx.shadowColor = layer.glow;
+      ctx.shadowBlur = idx === 0 ? 14 : 8;
+
+      [-1, 1].forEach((dir) => {
+        ctx.beginPath();
+        for (let i = 0; i < halfSteps; i++) {
+          const t = i / (halfSteps - 1);
+          const x = midX + dir * t * (midX - 2);
+          const edgeFade = Math.pow(1 - t, 1.35);
+          const trailAmp = pulseTrail[i];
+          const carrier = Math.sin(t * Math.PI * layer.freq - phase * layer.speed + idx * 1.1);
+          const harmonic = Math.sin(t * Math.PI * (layer.freq * 1.8) - phase * layer.speed * 1.4);
+          const y = midY + (carrier * 0.72 + harmonic * 0.28) * edgeFade * maxH * trailAmp * layer.ampMul;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      });
+      ctx.restore();
+    });
+
+    const coreR = 2.8 + smoothAmp * 4.2;
+    const coreGrad = ctx.createRadialGradient(midX, midY, 0.5, midX, midY, coreR * 2.6);
+    coreGrad.addColorStop(0, "#ffffff");
+    coreGrad.addColorStop(0.4, state.isTranscribing ? "#8a5cf6" : "#00f0ff");
+    coreGrad.addColorStop(1, "rgba(0, 240, 255, 0)");
+    ctx.save();
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(midX, midY, coreR * 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    if (state.isRecording || state.isTranscribing) {
+      state.waveRafId = requestAnimationFrame(render);
+    }
+  };
+
+  state.waveRafId = requestAnimationFrame(render);
+}
+
+function stopLiveWaveform(keepForProcessing = false) {
+  if (!keepForProcessing && state.waveRafId) {
+    cancelAnimationFrame(state.waveRafId);
+    state.waveRafId = null;
+  }
+  if (state.audioCtx) {
+    state.audioCtx.close().catch(() => {});
+    state.audioCtx = null;
+    state.analyser = null;
+  }
+  if (state.timerInterval) {
+    clearInterval(state.timerInterval);
+    state.timerInterval = null;
+  }
+}
+
+function startGoogleSpeechRecognition() {
+  state.speechFinalText = "";
+  state.speechInterimText = "";
+  state.speechError = null;
+  state.speechEndedPromise = new Promise((resolve) => {
+    state.speechEndedResolve = resolve;
+  });
+
+  if (!SpeechRecognitionAPI) {
+    state.speechError = "unsupported";
+    if (state.speechEndedResolve) state.speechEndedResolve();
+    return;
+  }
+
+  try {
+    const rec = new SpeechRecognitionAPI();
+    rec.lang = "ru-RU";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onresult = (event) => {
+      let finals = "";
+      let interims = "";
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const part = res[0]?.transcript || "";
+        if (res.isFinal) finals += part + " ";
+        else interims += part + " ";
+      }
+      state.speechFinalText = finals.trim();
+      state.speechInterimText = interims.trim();
+      const preview = `${state.speechFinalText} ${state.speechInterimText}`.trim();
+      if (preview && state.isRecording) {
+        const tail = preview.length > 76 ? "…" + preview.slice(-76) : preview;
+        setComposerHint(`GOOGLE LIVE: ${tail}`);
+      }
+    };
+
+    rec.onerror = (e) => { state.speechError = e.error || "error"; };
+    rec.onend = () => {
+      if (state.speechEndedResolve) {
+        state.speechEndedResolve();
+        state.speechEndedResolve = null;
+      }
+    };
+
+    state.speechRec = rec;
+    rec.start();
+  } catch {
+    state.speechError = "start_failed";
+    if (state.speechEndedResolve) {
+      state.speechEndedResolve();
+      state.speechEndedResolve = null;
+    }
+  }
+}
+
+function stopGoogleSpeechRecognition(abort = false) {
+  if (!state.speechRec) return;
+  try {
+    if (abort) state.speechRec.abort();
+    else state.speechRec.stop();
+  } catch {}
+  state.speechRec = null;
+}
+
+async function startVoiceRecording() {
+  if (state.isRecording || state.isTranscribing || state.isStreaming || state.promptRecActive) return;
+  stopTtsPlayback();
+
+  const useGoogle = state.sttMode === "google" && Boolean(SpeechRecognitionAPI);
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.mediaStream = stream;
+    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : "audio/webm";
+    state.mediaRecorder = new MediaRecorder(stream, { mimeType });
+    state.audioChunks = [];
+    state.cancelRecording = false;
+
+    state.mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) state.audioChunks.push(e.data);
+    };
+
+    state.mediaRecorder.onstop = async () => {
+      if (state.mediaStream) {
+        state.mediaStream.getTracks().forEach((t) => t.stop());
+        state.mediaStream = null;
+      }
+      if (state.cancelRecording) {
+        stopLiveWaveform(false);
+        setComposerVoiceMode("idle");
+        return;
+      }
+
+      const blob = new Blob(state.audioChunks, { type: mimeType });
+
+      if (useGoogle) {
+        if (state.speechEndedPromise) {
+          await Promise.race([
+            state.speechEndedPromise,
+            new Promise((r) => setTimeout(r, 350)),
+          ]);
+        }
+        const rawGoogle = `${state.speechFinalText} ${state.speechInterimText}`.trim();
+        const cleanedGoogle = normalizeVoiceTerms(rawGoogle);
+
+        if (cleanedGoogle) {
+          state.isTranscribing = false;
+          stopLiveWaveform(false);
+          setComposerVoiceMode("idle");
+          el("chatInput").value = cleanedGoogle;
+          el("chatForm").requestSubmit();
+          return;
+        }
+
+        if (state.sttAutoFallback && blob.size > 0) {
+          setComposerVoiceMode("processing", "РЕЗЕРВ WHISPER...");
+          await sendAudioForSTT(blob);
+          return;
+        }
+
+        state.isTranscribing = false;
+        stopLiveWaveform(false);
+        setComposerVoiceMode("idle");
+        setComposerHint(
+          state.speechError
+            ? `GOOGLE STT: ${state.speechError} // ВКЛЮЧИ АВТОРЕЗЕРВ ИЛИ WHISPER`
+            : "СИГНАЛ ПУСТ // ПОПРОБУЙ СКАЗАТЬ ГРОМЧЕ"
+        );
+        return;
+      }
+
+      await sendAudioForSTT(blob);
+    };
+
+    state.mediaRecorder.start();
+    if (useGoogle) startGoogleSpeechRecognition();
+
+    state.isRecording = true;
+    state.recStartTs = Date.now();
+    setComposerVoiceMode("recording");
+    startLiveWaveform(stream);
+
+    const prefix = useGoogle ? "GOOGLE" : "WHISPER";
+    state.timerInterval = setInterval(() => {
+      const statusText = el("voiceStatusText");
+      if (statusText && state.isRecording) {
+        statusText.textContent = `${prefix} ${formatTimer(Date.now() - state.recStartTs)}`;
+      }
+    }, 250);
+  } catch {
+    setComposerVoiceMode("idle");
+    setComposerHint("НЕТ ДОСТУПА К МИКРОФОНУ // РАЗРЕШИ МИКРОФОН В БРАУЗЕРЕ");
+  }
+}
+
+function finishVoiceRecording(cancel = false) {
+  if (!state.isRecording) return;
+  state.cancelRecording = cancel;
+  state.isRecording = false;
+
+  stopGoogleSpeechRecognition(cancel);
+
+  if (!cancel) {
+    state.isTranscribing = true;
+    stopLiveWaveform(true);
+    setComposerVoiceMode(
+      "processing",
+      state.sttMode === "google" ? "ФИНАЛИЗАЦИЯ..." : "ДЕКОДИРУЮ..."
+    );
+  } else {
+    stopLiveWaveform(false);
+  }
+  if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
+    state.mediaRecorder.stop();
+  }
+}
+
+async function sendAudioForSTT(blob) {
+  state.isTranscribing = true;
+  pollSystemProgress();
+
+  try {
+    const form = new FormData();
+    form.append("audio", blob, "voice.webm");
+    if (state.sttVocab && state.sttVocab.trim()) {
+      form.append("vocab", state.sttVocab.trim());
+    }
+    const res = await fetch("/api/stt", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Ошибка STT");
+    if (data.model) {
+      state.sttModelName = data.model;
+      updateEarsToggleUI();
+    }
+    const text = normalizeVoiceTerms(data.text || "");
+    state.isTranscribing = false;
+    stopLiveWaveform(false);
+    setComposerVoiceMode("idle");
+
+    if (text) {
+      el("chatInput").value = text;
+      el("chatForm").requestSubmit();
+    } else {
+      setComposerHint("СИГНАЛ ПУСТ // ПОПРОБУЙ СКАЗАТЬ ГРОМЧЕ");
+    }
+  } catch (err) {
+    state.isTranscribing = false;
+    stopLiveWaveform(false);
+    setComposerVoiceMode("idle");
+    setComposerHint("СБОЙ ДЕКОДИРОВАНИЯ: " + err.message);
+  }
+}
+
+async function loadConfig() {
+  const res = await fetch("/api/config", { cache: "no-store" });
+  state.config = await res.json();
+  el("platformTitle").textContent = (state.config.platform || "СВЕРХ-13").toUpperCase();
+  el("versionPill").textContent = state.config.version || "1.8.0-VIDEO-MIC";
+  el("callsignLabel").textContent = state.config.callsign || "Борт";
+  el("welcomeCallsign").textContent = state.config.callsign || "Борт";
+  el("roadmapBody").textContent = state.config.roadmap || "Дорожная карта пуста.";
+  if (state.config.stt_model) {
+    state.sttModelName = state.config.stt_model;
+    updateEarsToggleUI();
+  }
+  renderRoles();
+  populateVoices(state.config.voices);
+  syncSettingsUI();
+}
+
+function renderRoles() {
+  const bar = el("roleBar");
+  bar.innerHTML = "";
+  (state.config.roles || []).forEach((role, idx) => {
+    const num = String(idx + 1).padStart(2, "0");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "role-segment" + (role.id === state.activeRole ? " active" : "");
+    btn.innerHTML = `
+      <span class="role-code">[ <span class="role-num">${num}</span>${role.name.toUpperCase()} ]</span>
+      <span class="role-badge">${role.badge}</span>
+    `;
+    btn.title = role.description;
+    btn.onclick = () => {
+      state.activeRole = role.id;
+      renderRoles();
+    };
+    bar.appendChild(btn);
+  });
+}
+
+async function checkHealth() {
+  const badge = el("lmStatusBadge");
+  try {
+    const res = await fetch("/api/health", { cache: "no-store" });
+    const data = await res.json();
+    if (data.lm_studio === "online") {
+      const models = data.loaded_models || [];
+      badge.className = "status-badge online";
+      if (models.length > 0) {
+        const shortName = String(models[0]).split("/").pop();
+        const clipped = shortName.length > 26 ? shortName.slice(0, 25) + "…" : shortName;
+        badge.textContent = `● ${clipped}`;
+        badge.title = `Активная модель в LM Studio: ${models.join(", ")}`;
+      } else {
+        badge.textContent = "● LM Studio: спящий режим (автостарт)";
+        badge.title = "Модель выгружена для экономии VRAM — загрузится автоматически при запросе";
+      }
+    } else {
+      badge.className = "status-badge offline";
+      badge.textContent = "● LM Studio: офлайн (1234)";
+    }
+  } catch {
+    badge.className = "status-badge offline";
+    badge.textContent = "● Сервер недоступен";
+  }
+}
+
+async function refreshHistory() {
+  const res = await fetch("/api/history", { cache: "no-store" });
+  const data = await res.json();
+  const list = el("historyList");
+  list.innerHTML = "";
+  (data.sessions || []).forEach((s, idx) => {
+    const item = document.createElement("div");
+    item.className = "history-item" + (s.id === state.sessionId ? " active" : "");
+    const title = document.createElement("span");
+    title.className = "history-item-title";
+    const num = String(idx + 1).padStart(2, "0");
+    title.textContent = `${num} // ${s.title}`;
+    const del = document.createElement("button");
+    del.className = "icon-btn";
+    del.textContent = "✕";
+    del.title = "Удалить сеанс";
+    del.onclick = async (e) => {
+      e.stopPropagation();
+      await fetch(`/api/history/${s.id}`, { method: "DELETE" });
+      if (state.sessionId === s.id) startNewChat();
+      refreshHistory();
+    };
+    item.append(title, del);
+    item.onclick = () => loadSession(s.id);
+    list.appendChild(item);
+  });
+}
+
+function updateCoreVisibility(hasMessages) {
+  const core = el("quantumCoreWrap");
+  if (!core) return;
+  if (hasMessages) core.classList.add("dimmed");
+  else core.classList.remove("dimmed");
+}
+
+async function loadSession(id) {
+  stopTtsPlayback();
+  const res = await fetch(`/api/history/${id}`, { cache: "no-store" });
+  if (!res.ok) return;
+  const session = await res.json();
+  state.sessionId = session.id;
+  state.activeRole = session.role || "bort";
+  renderRoles();
+  const feed = el("chatFeed");
+  feed.innerHTML = "";
+  const msgs = session.messages || [];
+  msgs.forEach((m) => appendMessage(m.sender, m.text, m.role));
+  updateCoreVisibility(msgs.length > 0);
+  refreshHistory();
+}
+
+function startNewChat() {
+  stopTtsPlayback();
+  state.sessionId = null;
+  el("chatFeed").innerHTML = "";
+  updateCoreVisibility(false);
+  refreshHistory();
+}
+
+function getRoleName(roleId) {
+  const found = (state.config?.roles || []).find((r) => r.id === roleId);
+  return found ? found.name : state.config?.callsign || "Борт";
+}
+
+function appendMessage(sender, text, roleId = state.activeRole) {
+  updateCoreVisibility(true);
+  const feed = el("chatFeed");
+
+  const div = document.createElement("div");
+  div.className = `msg ${sender}`;
+  const body = document.createElement("div");
+  body.textContent = text;
+
+  if (sender === "assistant") {
+    const meta = document.createElement("div");
+    meta.className = "msg-meta";
+    meta.style.display = "flex";
+    meta.style.justifyContent = "space-between";
+    meta.style.alignItems = "center";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = getRoleName(roleId);
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.textContent = "▶";
+    playBtn.title = "Послушать сообщение";
+    playBtn.style.cssText = "background:transparent;border:1px solid rgba(46,230,197,0.3);color:#2ee6c5;border-radius:4px;padding:1px 6px;font-size:10px;cursor:pointer;";
+    playBtn.onclick = () => {
+      stopTtsPlayback();
+      enqueueTts(body.textContent, true);
+    };
+
+    meta.append(nameSpan, playBtn);
+    div.appendChild(meta);
+  }
+  div.appendChild(body);
+  feed.appendChild(div);
+  feed.scrollTop = feed.scrollHeight;
+  return body;
+}
+
+async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targetEl = null }) {
+  if (state.isStreaming) return;
+  stopTtsPlayback();
+  state.isStreaming = true;
+  el("sendBtn").disabled = true;
+  el("runInspectBtn").disabled = true;
+
+  const replyRole = state.activeRole;
+  let ttsBuf = "";
+  let inCodeBlock = false;
+
+  const flushCompleteSentences = () => {
+    if (mode !== "chat" || !state.ttsEnabled) return;
+    if (ttsBuf.includes("```")) {
+      const parts = ttsBuf.split("```");
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (!inCodeBlock && parts[i].trim()) enqueueTts(parts[i]);
+        inCodeBlock = !inCodeBlock;
+      }
+      ttsBuf = parts[parts.length - 1];
+      return;
+    }
+    if (inCodeBlock) return;
+
+    let guard = 0;
+    while (guard < 6) {
+      guard += 1;
+      const match = ttsBuf.match(/^([\s\S]*?(?:[.!?…](?=\s|$)|\n+))([\s\S]*)$/);
+      if (!match) break;
+      const chunk = match[1].trim();
+      ttsBuf = match[2];
+      if (chunk.length >= 4) enqueueTts(chunk);
+    }
+  };
+
+  try {
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: mode === "chat" ? state.sessionId : null,
+        role: replyRole,
+        mode,
+        message,
+        image_data_url: imageDataUrl,
+      }),
+    });
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let acc = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+      for (const part of parts) {
+        if (!part.startsWith("data:")) continue;
+        const evt = JSON.parse(part.slice(5).trim());
+        if (evt.type === "meta" && mode === "chat") {
+          state.sessionId = evt.session_id;
+        } else if (evt.type === "voice_cue") {
+          if (mode === "chat" && state.ttsEnabled && evt.text) enqueueTts(evt.text);
+        } else if (evt.type === "status") {
+          if (targetEl && !acc) targetEl.textContent = evt.text;
+          el("chatFeed").scrollTop = el("chatFeed").scrollHeight;
+        } else if (evt.type === "delta") {
+          acc += evt.content;
+          if (targetEl) targetEl.textContent = acc;
+          el("chatFeed").scrollTop = el("chatFeed").scrollHeight;
+          ttsBuf += evt.content;
+          flushCompleteSentences();
+        } else if (evt.type === "error") {
+          if (targetEl) targetEl.textContent = evt.error;
+        }
+      }
+    }
+
+    if (mode === "chat" && state.ttsEnabled && !inCodeBlock && ttsBuf.trim()) {
+      enqueueTts(ttsBuf.trim());
+    }
+    await checkHealth();
+    if (mode === "chat") await refreshHistory();
+  } finally {
+    state.isStreaming = false;
+    el("sendBtn").disabled = false;
+    el("runInspectBtn").disabled = false;
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      el("tab-" + btn.dataset.tab).classList.add("active");
+    };
+  });
+
+  el("toggleHistoryBtn").onclick = () => el("historyDrawer").classList.toggle("collapsed");
+  el("closeHistoryBtn").onclick = () => el("historyDrawer").classList.add("collapsed");
+  el("newChatBtn").onclick = startNewChat;
+
+  el("roadmapBtn").onclick = () => el("roadmapModal").classList.remove("hidden");
+  el("closeRoadmapBtn").onclick = () => el("roadmapModal").classList.add("hidden");
+
+  el("voiceStubBtn").onclick = startVoiceRecording;
+  el("voiceCancelBtn").onclick = () => finishVoiceRecording(true);
+  el("voiceDoneBtn").onclick = () => finishVoiceRecording(false);
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const modal = el("s13SettingsModal");
+      if (modal && !modal.classList.contains("hidden")) {
+        e.preventDefault();
+        closeSettingsModal();
+        return;
+      }
+      const plb = el("s13PhotoLightbox");
+      if (plb && !plb.classList.contains("hidden")) {
+        e.preventDefault();
+        plb.classList.add("hidden");
+        return;
+      }
+      const vlb = el("s13VideoLightbox");
+      if (vlb && !vlb.classList.contains("hidden")) {
+        e.preventDefault();
+        const vid = el("s13VideoLightboxVid");
+        if (vid) vid.pause();
+        vlb.classList.add("hidden");
+        return;
+      }
+    }
+    if (!state.isRecording) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finishVoiceRecording(true);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      finishVoiceRecording(false);
+    }
+  });
+
+  el("chatForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const text = el("chatInput").value.trim();
+    if (!text) return;
+    el("chatInput").value = "";
+    appendMessage("user", text);
+    const bodyEl = appendMessage("assistant", "...");
+    await streamPrompt({ message: text, mode: "chat", targetEl: bodyEl });
+  };
+
+  el("chatInput").onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      el("chatForm").requestSubmit();
+    }
+  };
+
+  el("inspectImageInput").onchange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      state.inspectImageDataUrl = reader.result;
+      el("imagePreviewImg").src = reader.result;
+      el("imagePreviewBox").classList.remove("hidden");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  el("clearImageBtn").onclick = () => {
+    state.inspectImageDataUrl = null;
+    el("inspectImageInput").value = "";
+    el("imagePreviewBox").classList.add("hidden");
+  };
+
+  el("runInspectBtn").onclick = async () => {
+    const content = el("inspectContent").value.trim();
+    const question = el("inspectQuestion").value.trim() || "Сделай подробный разбор материала, выдели главное и найди возможные ошибки.";
+    if (!content && !state.inspectImageDataUrl) return;
+    const prompt = content ? `${question}\n\nМатериал:\n${content}` : question;
+    const out = el("inspectResult");
+    out.textContent = "Анализирую...";
+    await streamPrompt({
+      message: prompt,
+      mode: "inspect",
+      imageDataUrl: state.inspectImageDataUrl,
+      targetEl: out,
+    });
+  };
+}
+
+/* === Вкладка «Фото» (+ кнопка микрофона CPU Whisper) === */
+function mountPhotoTab() {
+  const tab = el("tab-photo");
+  if (!tab || el("s13PhotoWrap")) return;
+
+  tab.innerHTML = `
+    <div id="s13PhotoWrap" class="s13-photo-wrap">
+      <div class="s13-photo-controls">
+        <div id="comfyStatusBar" class="s13-comfy-bar online">
+          <span id="comfyStatusText">● Синт: проверка...</span>
+          <button type="button" id="btnCheckComfy" class="s13-action-btn ghost" style="padding:3px 7px;font-size:10.5px;">↻</button>
+        </div>
+
+        <div class="s13-field">
+          <div class="s13-label">
+            <label for="photoPromptInput">Что нарисовать (по-русски)</label>
+            <button type="button" id="btnPhotoMic" class="s13-mic-inline-btn" title="Надиктовать промпт голосом (локальный Whisper CPU, без автозапуска)">🎤 Надиктовать</button>
+          </div>
+          <textarea id="photoPromptInput" class="s13-textarea" style="min-height:110px;" placeholder="Опиши идею своими словами или нажми 🎤..."></textarea>
+        </div>
+
+        <div class="s13-field">
+          <label class="s13-label" for="photoSizeSelect">Формат картинки</label>
+          <select id="photoSizeSelect" class="s13-select">
+            <option value="1024x1024">Квадрат (1:1)</option>
+            <option value="1280x720">Широкий экран (16:9)</option>
+            <option value="768x1024">Вертикальный (3:4)</option>
+          </select>
+        </div>
+
+        <button type="button" id="btnGenPhoto" class="s13-action-btn" style="padding:11px;font-weight:600;font-size:13px;">⚡ Нарисовать</button>
+
+        <details style="margin-top:2px;">
+          <summary style="cursor:pointer;font-size:11px;color:#82a0b8;user-select:none;">⚙ Дополнительно (модель и шаги)</summary>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+            <div class="s13-field">
+              <label class="s13-label" for="photoCkptSelect">Модель в ComfyUI</label>
+              <select id="photoCkptSelect" class="s13-select">
+                <option value="">Автовыбор (лучшая доступная)</option>
+              </select>
+            </div>
+            <div class="s13-field">
+              <label class="s13-label" for="photoStepsSelect">Качество (шаги)</label>
+              <select id="photoStepsSelect" class="s13-select">
+                <option value="0" selected>Авто (под выбранную модель)</option>
+                <option value="4">4 шага (FLUX.2 klein)</option>
+                <option value="8">8 шагов (Z-Image / Qwen)</option>
+                <option value="16">16 шагов (детальнее)</option>
+              </select>
+            </div>
+            <label class="s13-check-row" style="font-size:11px;">
+              <input type="checkbox" id="photoTranslateCheck" checked />
+              <span>Автоперевод RU → EN</span>
+            </label>
+          </div>
+        </details>
+
+        <div id="photoGenStatus" class="s13-info-box" style="font-size:11.5px;">
+          ComfyUI запускается сам при нажатии «Нарисовать», а в простое не грузит ПК.
+        </div>
+      </div>
+
+      <div class="s13-photo-gallery-panel">
+        <div class="s13-label">
+          <span>Галерея концептов</span>
+          <span id="photoCountLabel">0 шт.</span>
+        </div>
+        <div id="photoGalleryGrid" class="s13-photo-grid">
+          <div class="s13-photo-empty">Здесь появятся твои картинки. Напиши идею слева и нажми «Нарисовать».</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (!el("s13PhotoLightbox")) {
+    const lb = document.createElement("div");
+    lb.id = "s13PhotoLightbox";
+    lb.className = "s13-lightbox hidden";
+    lb.innerHTML = `
+      <img id="s13LightboxImg" alt="Концепт" />
+      <div id="s13LightboxCap" class="s13-lightbox-cap"></div>
+      <button type="button" id="s13LightboxClose" class="s13-action-btn ghost">Закрыть (Esc)</button>
+    `;
+    document.body.appendChild(lb);
+    lb.onclick = (e) => { if (e.target === lb) lb.classList.add("hidden"); };
+    el("s13LightboxClose").onclick = () => lb.classList.add("hidden");
+  }
+
+  el("btnPhotoMic").onclick = () => togglePromptDictation("photoPromptInput", "btnPhotoMic", "photoGenStatus");
+  el("btnCheckComfy").onclick = refreshPhotoStatus;
+  el("btnGenPhoto").onclick = runPhotoGenerate;
+  refreshPhotoStatus();
+}
+
+async function refreshPhotoStatus() {
+  const bar = el("comfyStatusBar");
+  const txt = el("comfyStatusText");
+  const ckptSel = el("photoCkptSelect");
+  if (!bar) return;
+  try {
+    const res = await fetch("/api/photo/status", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    bar.classList.remove("online", "offline");
+    const models = data.models || [];
+    if (data.online) {
+      bar.classList.add("online");
+      txt.textContent = models.length > 0
+        ? `● Синт: готов (${models.length} мод.)`
+        : "● Синт: в сети (нет скачанных моделей)";
+    } else if (data.can_autostart) {
+      bar.classList.add("online");
+      txt.textContent = "● Синт: спящий режим (автостарт)";
+    } else {
+      bar.classList.add("offline");
+      txt.textContent = "● Синт: ComfyUI не найден";
+    }
+
+    const prevVal = ckptSel.value;
+    ckptSel.innerHTML = '<option value="">Автовыбор (Z-Image → FLUX.2 → Qwen)</option>';
+    const famLabels = {
+      z_image: "Z-Image",
+      flux2_klein: "FLUX.2",
+      qwen_image: "Qwen-Img",
+      flux1: "FLUX.1",
+      sdxl: "SDXL",
+    };
+    models.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      const badge = famLabels[m.family] || "Model";
+      opt.textContent = `[${badge}] ${m.name}`;
+      ckptSel.appendChild(opt);
+    });
+    if (prevVal && models.some((m) => m.id === prevVal)) ckptSel.value = prevVal;
+
+    renderPhotoGallery(data.concepts || []);
+  } catch {}
+}
+
+function renderPhotoGallery(items) {
+  const grid = el("photoGalleryGrid");
+  const cnt = el("photoCountLabel");
+  if (!grid) return;
+  if (cnt) cnt.textContent = `${items.length} шт.`;
+  if (!items.length) {
+    grid.innerHTML = '<div class="s13-photo-empty">Здесь появятся твои картинки. Напиши идею слева и нажми «Нарисовать».</div>';
+    return;
+  }
+  grid.innerHTML = "";
+  items.forEach((it) => {
+    const card = document.createElement("div");
+    card.className = "s13-concept-card";
+
+    const img = document.createElement("img");
+    img.src = it.url;
+    img.alt = it.prompt_ru || "Концепт";
+    img.onclick = () => {
+      el("s13LightboxImg").src = it.url;
+      el("s13LightboxCap").textContent = `${it.prompt_ru || ""} // ${it.checkpoint || ""}`;
+      el("s13PhotoLightbox").classList.remove("hidden");
+    };
+
+    const meta = document.createElement("div");
+    meta.className = "s13-concept-meta";
+    const title = document.createElement("span");
+    title.className = "s13-concept-title";
+    title.textContent = it.prompt_ru || it.filename;
+    title.title = it.prompt_en || it.prompt_ru || "";
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn";
+    del.textContent = "✕";
+    del.style.padding = "2px 6px";
+    del.title = "Удалить концепт";
+    del.onclick = async () => {
+      await fetch(`/api/concepts/${encodeURIComponent(it.filename)}`, { method: "DELETE" });
+      refreshPhotoStatus();
+    };
+
+    meta.append(title, del);
+    card.append(img, meta);
+    grid.appendChild(card);
+  });
+}
+
+async function runPhotoGenerate() {
+  const prompt = el("photoPromptInput").value.trim();
+  const statusEl = el("photoGenStatus");
+  const btn = el("btnGenPhoto");
+  if (!prompt) {
+    statusEl.textContent = "Напиши хотя бы пару слов, что нарисовать.";
+    return;
+  }
+  const [w, h] = (el("photoSizeSelect").value || "1024x1024").split("x").map(Number);
+  const rawSteps = Number(el("photoStepsSelect").value || 0);
+  const steps = rawSteps > 0 ? rawSteps : null;
+  const checkpoint = el("photoCkptSelect").value || null;
+  const useLlmTranslate = el("photoTranslateCheck").checked;
+
+  btn.disabled = true;
+  btn.textContent = "⏳ Рисую...";
+  statusEl.textContent = "Запускаю «Синт» (при необходимости подниму ComfyUI и освобожу VRAM)...";
+  pollSystemProgress();
+
+  try {
+    const res = await fetch("/api/photo/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt,
+        width: w,
+        height: h,
+        steps,
+        checkpoint,
+        use_llm_translate: useLlmTranslate,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Ошибка генерации");
+    statusEl.innerHTML = `<strong>Готово!</strong> Модель: ${data.checkpoint}<br><span style="opacity:0.75;font-size:10.5px;">EN: ${data.prompt_en || ""}</span>`;
+    await refreshPhotoStatus();
+  } catch (err) {
+    statusEl.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "⚡ Нарисовать";
+    pollSystemProgress();
+  }
+}
+
+/* === Вкладка «Видео» (Скелет Синт-Видео + Зеро + микрофон + галерея) === */
+function mountVideoTab() {
+  const tab = el("tab-video");
+  if (!tab || el("s13VideoWrap")) return;
+
+  tab.innerHTML = `
+    <div id="s13VideoWrap" class="s13-photo-wrap">
+      <div class="s13-photo-controls">
+        <div id="videoComfyStatusBar" class="s13-comfy-bar online">
+          <span id="videoComfyStatusText">● Синт-Видео: проверка...</span>
+          <button type="button" id="btnCheckVideoComfy" class="s13-action-btn ghost" style="padding:3px 7px;font-size:10.5px;">↻</button>
+        </div>
+
+        <div class="s13-field">
+          <div class="s13-label">
+            <label for="videoPromptInput">Сцена для видео (по-русски)</label>
+            <button type="button" id="btnVideoMic" class="s13-mic-inline-btn" title="Надиктовать сцену голосом (локальный Whisper CPU, без автозапуска)">🎤 Надиктовать</button>
+          </div>
+          <textarea id="videoPromptInput" class="s13-textarea" style="min-height:110px;" placeholder="Опиши движение, камеру и сцену или нажми 🎤..."></textarea>
+        </div>
+
+        <div class="s13-photo-row2">
+          <div class="s13-field">
+            <label class="s13-label" for="videoSizeSelect">Формат</label>
+            <select id="videoSizeSelect" class="s13-select">
+              <option value="832x480" selected>16:9 (832×480)</option>
+              <option value="480x832">9:16 (480×832)</option>
+              <option value="512x512">1:1 (512×512)</option>
+            </select>
+          </div>
+          <div class="s13-field">
+            <label class="s13-label" for="videoFramesSelect">Длительность</label>
+            <select id="videoFramesSelect" class="s13-select">
+              <option value="33" selected>~2 сек (33 кадр.)</option>
+              <option value="49">~3 сек (49 кадр.)</option>
+              <option value="81">~5 сек (81 кадр.)</option>
+            </select>
+          </div>
+        </div>
+
+        <button type="button" id="btnGenVideo" class="s13-action-btn" style="padding:11px;font-weight:600;font-size:13px;">🎬 Сгенерировать видео</button>
+
+        <details style="margin-top:2px;">
+          <summary style="cursor:pointer;font-size:11px;color:#82a0b8;user-select:none;">⚙ Дополнительно (модель, FPS, шаги)</summary>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+            <div class="s13-field">
+              <label class="s13-label" for="videoModelSelect">Видео-модель в ComfyUI</label>
+              <select id="videoModelSelect" class="s13-select">
+                <option value="">Автовыбор (Wan → LTX → Hunyuan)</option>
+              </select>
+            </div>
+            <div class="s13-photo-row2">
+              <div class="s13-field">
+                <label class="s13-label" for="videoFpsSelect">FPS</label>
+                <select id="videoFpsSelect" class="s13-select">
+                  <option value="16" selected>16 fps</option>
+                  <option value="24">24 fps</option>
+                </select>
+              </div>
+              <div class="s13-field">
+                <label class="s13-label" for="videoStepsSelect">Шаги</label>
+                <select id="videoStepsSelect" class="s13-select">
+                  <option value="0" selected>Авто</option>
+                  <option value="12">12 (быстро)</option>
+                  <option value="20">20 (стандарт)</option>
+                  <option value="28">28 (детально)</option>
+                </select>
+              </div>
+            </div>
+            <label class="s13-check-row" style="font-size:11px;">
+              <input type="checkbox" id="videoTranslateCheck" checked />
+              <span>Автоперевод RU → EN</span>
+            </label>
+          </div>
+        </details>
+
+        <div id="videoGenStatus" class="s13-info-box" style="font-size:11.5px;">
+          Перед рендером «Зеро» выгружает LLM из 20 ГБ VRAM и поднимает ComfyUI автоматически.
+        </div>
+      </div>
+
+      <div class="s13-photo-gallery-panel">
+        <div class="s13-label">
+          <span>Галерея роликов и превью</span>
+          <span id="videoCountLabel">0 шт.</span>
+        </div>
+        <div id="videoGalleryGrid" class="s13-photo-grid">
+          <div class="s13-photo-empty">Здесь появятся сгенерированные ролики. Напиши или надиктуй сцену слева и нажми «Сгенерировать видео».</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (!el("s13VideoLightbox")) {
+    const lb = document.createElement("div");
+    lb.id = "s13VideoLightbox";
+    lb.className = "s13-lightbox hidden";
+    lb.innerHTML = `
+      <video id="s13VideoLightboxVid" controls autoplay loop class="hidden"></video>
+      <img id="s13VideoLightboxImg" alt="Превью ролика" class="hidden" />
+      <div id="s13VideoLightboxCap" class="s13-lightbox-cap"></div>
+      <button type="button" id="s13VideoLightboxClose" class="s13-action-btn ghost">Закрыть (Esc)</button>
+    `;
+    document.body.appendChild(lb);
+    const closeVlb = () => {
+      const vid = el("s13VideoLightboxVid");
+      if (vid) vid.pause();
+      lb.classList.add("hidden");
+    };
+    lb.onclick = (e) => { if (e.target === lb) closeVlb(); };
+    el("s13VideoLightboxClose").onclick = closeVlb;
+  }
+
+  el("btnVideoMic").onclick = () => togglePromptDictation("videoPromptInput", "btnVideoMic", "videoGenStatus");
+  el("btnCheckVideoComfy").onclick = refreshVideoStatus;
+  el("btnGenVideo").onclick = runVideoGenerate;
+  refreshVideoStatus();
+}
+
+async function refreshVideoStatus() {
+  const bar = el("videoComfyStatusBar");
+  const txt = el("videoComfyStatusText");
+  const modelSel = el("videoModelSelect");
+  if (!bar) return;
+  try {
+    const res = await fetch("/api/video/status", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    bar.classList.remove("online", "offline");
+    const models = data.models || [];
+    if (data.online) {
+      bar.classList.add("online");
+      txt.textContent = models.length > 0
+        ? `● Синт-Видео: готов (${models.length} мод.)`
+        : "● Синт-Видео: в сети (нет видео-моделей)";
+    } else if (data.can_autostart) {
+      bar.classList.add("online");
+      txt.textContent = "● Синт-Видео: спящий режим (автостарт)";
+    } else {
+      bar.classList.add("offline");
+      txt.textContent = "● Синт-Видео: ComfyUI не найден";
+    }
+
+    const prevVal = modelSel.value;
+    modelSel.innerHTML = '<option value="">Автовыбор (Wan → LTX → Hunyuan)</option>';
+    const famLabels = { wan: "Wan", ltxv: "LTX-V", hunyuan: "Hunyuan", other_video: "Video" };
+    models.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = `[${famLabels[m.family] || "Video"}] ${m.name}`;
+      modelSel.appendChild(opt);
+    });
+    if (prevVal && models.some((m) => m.id === prevVal)) modelSel.value = prevVal;
+
+    renderVideoGallery(data.videos || []);
+  } catch {}
+}
+
+function renderVideoGallery(items) {
+  const grid = el("videoGalleryGrid");
+  const cnt = el("videoCountLabel");
+  if (!grid) return;
+  if (cnt) cnt.textContent = `${items.length} шт.`;
+  if (!items.length) {
+    grid.innerHTML = '<div class="s13-photo-empty">Здесь появятся сгенерированные ролики. Напиши или надиктуй сцену слева и нажми «Сгенерировать видео».</div>';
+    return;
+  }
+  grid.innerHTML = "";
+  items.forEach((it) => {
+    const card = document.createElement("div");
+    card.className = "s13-concept-card s13-video-card";
+
+    const isVideoFile = [".mp4", ".webm", ".mov"].includes((it.ext || "").toLowerCase());
+    const mediaEl = document.createElement(isVideoFile ? "video" : "img");
+    mediaEl.src = it.url;
+    if (isVideoFile) {
+      mediaEl.muted = true;
+      mediaEl.loop = true;
+      mediaEl.playsInline = true;
+      mediaEl.onmouseenter = () => mediaEl.play().catch(() => {});
+      mediaEl.onmouseleave = () => mediaEl.pause();
+    } else {
+      mediaEl.alt = it.prompt_ru || "Видео-превью";
+    }
+    mediaEl.onclick = () => {
+      const vid = el("s13VideoLightboxVid");
+      const img = el("s13VideoLightboxImg");
+      if (isVideoFile) {
+        img.classList.add("hidden");
+        vid.src = it.url;
+        vid.classList.remove("hidden");
+        vid.play().catch(() => {});
+      } else {
+        vid.pause();
+        vid.classList.add("hidden");
+        img.src = it.url;
+        img.classList.remove("hidden");
+      }
+      el("s13VideoLightboxCap").textContent = `${it.prompt_ru || ""} // ${it.model || ""}`;
+      el("s13VideoLightbox").classList.remove("hidden");
+    };
+
+    const meta = document.createElement("div");
+    meta.className = "s13-concept-meta";
+    const title = document.createElement("span");
+    title.className = "s13-concept-title";
+    title.textContent = it.prompt_ru || it.filename;
+    title.title = it.prompt_en || it.prompt_ru || "";
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn";
+    del.textContent = "✕";
+    del.style.padding = "2px 6px";
+    del.title = "Удалить ролик";
+    del.onclick = async () => {
+      await fetch(`/api/videos/${encodeURIComponent(it.filename)}`, { method: "DELETE" });
+      refreshVideoStatus();
+    };
+
+    meta.append(title, del);
+    card.append(mediaEl, meta);
+    grid.appendChild(card);
+  });
+}
+
+async function runVideoGenerate() {
+  const prompt = el("videoPromptInput").value.trim();
+  const statusEl = el("videoGenStatus");
+  const btn = el("btnGenVideo");
+  if (!prompt) {
+    statusEl.textContent = "Опиши сцену для видео (или надиктуй через 🎤).";
+    return;
+  }
+  const [w, h] = (el("videoSizeSelect").value || "832x480").split("x").map(Number);
+  const frames = Number(el("videoFramesSelect").value || 33);
+  const fps = Number(el("videoFpsSelect").value || 16);
+  const rawSteps = Number(el("videoStepsSelect").value || 0);
+  const steps = rawSteps > 0 ? rawSteps : null;
+  const model = el("videoModelSelect").value || null;
+  const useLlmTranslate = el("videoTranslateCheck").checked;
+
+  btn.disabled = true;
+  btn.textContent = "⏳ Рендер видео...";
+  statusEl.textContent = "Запускаю «Синт-Видео» (поднимаю ComfyUI и освобождаю 20 ГБ VRAM)...";
+  pollSystemProgress();
+
+  try {
+    const res = await fetch("/api/video/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt,
+        width: w,
+        height: h,
+        frames,
+        fps,
+        steps,
+        model,
+        use_llm_translate: useLlmTranslate,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Ошибка генерации видео");
+    statusEl.innerHTML = `<strong>Ролик готов!</strong> Модель: ${data.model}<br><span style="opacity:0.75;font-size:10.5px;">EN: ${data.prompt_en || ""}</span>`;
+    await refreshVideoStatus();
+  } catch (err) {
+    statusEl.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🎬 Сгенерировать видео";
+    pollSystemProgress();
+  }
+}
+
+init();
+window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));

@@ -1,0 +1,2308 @@
+import asyncio
+import html
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+import wave
+import webbrowser
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = BASE_DIR / "config.json"
+MODELS_DIR = BASE_DIR / "models"
+SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
+SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
+
+APP_VERSION = "1.8.0-VIDEO-MIC"
+
+DEFAULT_STT_MODEL = "large-v3-turbo"
+STT_MODEL_FALLBACKS = [
+    "large-v3-turbo",
+    "deepdml/faster-whisper-large-v3-turbo-ct2",
+    "medium",
+]
+DEFAULT_STT_VOCAB = (
+    "Сверх-13, Борт, Кварц, Тень, LM Studio, батник, промпт, ComfyUI, "
+    "Silero, Whisper, VRAM, RX 7900 XT"
+)
+
+# === Живой трекер загрузок (чтобы человек всегда видел статус и примерное время) ===
+_progress_lock = threading.Lock()
+_download_state: Dict[str, Dict[str, Any]] = {
+    "whisper": {
+        "active": False,
+        "stage": "idle",  # idle | downloading | loading | ready | error
+        "label": "Whisper (CPU)",
+        "detail": "",
+        "percent": None,
+        "started_at": 0.0,
+        "est_sec": 40,
+        "error": None,
+    },
+    "silero": {
+        "active": False,
+        "stage": "idle",
+        "label": "Голос Ксении (Silero CPU)",
+        "detail": "",
+        "percent": None,
+        "downloaded_mb": 0.0,
+        "total_mb": 0.0,
+        "started_at": 0.0,
+        "est_sec": 20,
+        "error": None,
+    },
+    "photo": {
+        "active": False,
+        "stage": "idle",
+        "label": "Синт (Генерация концепта)",
+        "detail": "",
+        "percent": None,
+        "started_at": 0.0,
+        "est_sec": 12,
+        "error": None,
+    },
+    "video": {
+        "active": False,
+        "stage": "idle",
+        "label": "Синт-Видео (Генерация ролика)",
+        "detail": "",
+        "percent": None,
+        "started_at": 0.0,
+        "est_sec": 60,
+        "error": None,
+    },
+}
+
+
+def set_progress(key: str, **kwargs: Any) -> None:
+    with _progress_lock:
+        _download_state[key].update(kwargs)
+
+
+def get_progress_snapshot() -> Dict[str, Any]:
+    now = time.time()
+    out: Dict[str, Any] = {}
+    with _progress_lock:
+        for k, v in _download_state.items():
+            item = dict(v)
+            if item.get("active") and item.get("started_at"):
+                item["elapsed_sec"] = max(0, int(now - item["started_at"]))
+            else:
+                item["elapsed_sec"] = 0
+            out[k] = item
+    return out
+
+
+def load_config() -> Dict[str, Any]:
+    if not CONFIG_PATH.exists():
+        raise RuntimeError(f"Файл конфигурации не найден: {CONFIG_PATH}")
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def ensure_storage(cfg: Dict[str, Any]) -> Path:
+    hist_rel = cfg.get("paths", {}).get("history_file", "data/history.json")
+    hist_path = BASE_DIR / hist_rel
+    hist_path.parent.mkdir(parents=True, exist_ok=True)
+    if not hist_path.exists():
+        with open(hist_path, "w", encoding="utf-8") as f:
+            json.dump({"sessions": []}, f, ensure_ascii=False, indent=2)
+    return hist_path
+
+
+def load_history(hist_path: Path) -> Dict[str, Any]:
+    try:
+        with open(hist_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("sessions"), list):
+                return data
+    except Exception:
+        pass
+    return {"sessions": []}
+
+
+def save_history(hist_path: Path, data: Dict[str, Any]) -> None:
+    tmp_path = hist_path.with_suffix(".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, hist_path)
+
+
+def build_role_prompts(callsign: str) -> Dict[str, Dict[str, str]]:
+    return {
+        "bort": {
+            "id": "bort",
+            "name": callsign,
+            "badge": "Оркестратор",
+            "description": f"Главный голосовой напарник ({callsign}) — живой диалог, координация задач и контроль курса.",
+            "system_prompt": (
+                f"Ты — {callsign}, главный бортовой ИИ-напарник и оркестратор платформы «Сверх-13». "
+                "Ты ведёшь живой голосовой диалог: отвечай по-русски живо, на равных, без канцелярита и воды. "
+                "По умолчанию держи ответ коротким и ёмким (2–4 предложения), чтобы диалог шёл бодро, "
+                "и разворачивай подробно только если пользователь прямо об этом попросил."
+            ),
+        },
+        "quartz": {
+            "id": "quartz",
+            "name": "Кварц",
+            "badge": "Код и логика",
+            "description": "Модуль глубокого анализа кода, баланса, цифр, схем и строгих форматов.",
+            "system_prompt": (
+                "Ты — Кварц, аналитический и инженерный модуль комплекса «Сверх-13». "
+                "Отвечай по-русски максимально точно, структурно и технически строго: разбирай код, "
+                "ищи узкие места, проверяй логику, цифры и edge-кейсы без лишней лирики."
+            ),
+        },
+        "shadow": {
+            "id": "shadow",
+            "name": "Тень",
+            "badge": "Свободный режим",
+            "description": "Прямой локальный режим без фильтров, рамок и оглядки на внешние облака.",
+            "system_prompt": (
+                "Ты — Тень, автономный локальный контур комплекса «Сверх-13». "
+                "Ты работаешь полностью локально на железе пользователя. Отвечай по-русски прямо, "
+                "честно, без морализаторства, отказов по надуманным поводам и корпоративных оговорок."
+            ),
+        },
+    }
+
+
+# === Автопробуждение LM Studio (Auto-Wake) ===
+def find_lms_cli() -> Optional[str]:
+    found = shutil.which("lms")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / ".lmstudio" / "bin" / "lms.exe",
+        home / ".cache" / "lm-studio" / "bin" / "lms.exe",
+        home / ".lmstudio" / "bin" / "lms",
+    ]
+    for p in candidates:
+        if p.exists():
+            return str(p)
+    return None
+
+
+def _run_lms(args: List[str], timeout: int = 90) -> subprocess.CompletedProcess:
+    lms = find_lms_cli()
+    if not lms:
+        raise RuntimeError("Утилита lms CLI не найдена в системе.")
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(
+        [lms, *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="ignore",
+        timeout=timeout,
+        creationflags=creationflags,
+    )
+
+
+def list_local_llm_keys() -> List[str]:
+    try:
+        res = _run_lms(["ls", "--json"], timeout=15)
+        if res.returncode == 0 and res.stdout.strip():
+            items = json.loads(res.stdout)
+            llm_keys: List[str] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "embedding":
+                    continue
+                key = item.get("modelKey") or item.get("indexedModelIdentifier") or item.get("path")
+                if key:
+                    llm_keys.append(str(key))
+            return llm_keys
+    except Exception:
+        pass
+    return []
+
+
+def pick_local_model_to_load(preferred: str, target_family: str = "gemma") -> Optional[str]:
+    if preferred and preferred != "local-model":
+        return preferred
+    llm_keys = list_local_llm_keys()
+    if not llm_keys:
+        return None
+    order = ["gemma", "qwen"] if target_family == "gemma" else ["qwen", "gemma"]
+    for fam in order:
+        for k in llm_keys:
+            if fam in k.lower():
+                return k
+    return llm_keys[0]
+
+
+def detect_target_family(role_key: str, mode: str, message: str) -> str:
+    low = (message or "").lower()
+    heavy_triggers = (
+        "подключи кварц",
+        "позови кварц",
+        "включи кварц",
+        "подумай глубоко",
+        "подключи квен",
+    )
+    if role_key == "quartz" or mode == "inspect" or any(t in low for t in heavy_triggers):
+        return "qwen"
+    return "gemma"
+
+
+async def get_loaded_models(lm_url: str) -> Optional[List[str]]:
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(f"{lm_url}/models")
+            if resp.status_code == 200:
+                payload = resp.json()
+                return [m.get("id", "") for m in payload.get("data", []) if m.get("id")]
+    except Exception:
+        return None
+    return None
+
+
+app = FastAPI(title="Сверх-13 — Бортовой комплекс", version=APP_VERSION)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# === Автозакрытие сервера + запрет кэша браузера ===
+_shutdown_timer: Optional[threading.Timer] = None
+
+
+@app.middleware("http")
+async def core_middleware(request, call_next):
+    global _shutdown_timer
+    if request.url.path != "/api/shutdown" and _shutdown_timer is not None:
+        _shutdown_timer.cancel()
+        _shutdown_timer = None
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
+@app.post("/api/shutdown")
+async def shutdown_server():
+    global _shutdown_timer
+    if _shutdown_timer is not None:
+        _shutdown_timer.cancel()
+    _shutdown_timer = threading.Timer(3.0, lambda: os._exit(0))
+    _shutdown_timer.start()
+    return {"status": "shutting_down"}
+
+
+@app.get("/api/system/progress")
+async def system_progress() -> JSONResponse:
+    return JSONResponse(get_progress_snapshot())
+
+
+# === Локальные «Уши» (faster-whisper large-v3-turbo на CPU int8, 0 МБ VRAM) ===
+_whisper_model = None
+_whisper_model_name: Optional[str] = None
+_whisper_lock = threading.Lock()
+
+
+def build_stt_initial_prompt(custom_vocab: Optional[str] = None) -> str:
+    raw = f"{DEFAULT_STT_VOCAB}, {custom_vocab or ''}"
+    seen = set()
+    terms: List[str] = []
+    for part in re.split(r"[,;\n]+", raw):
+        term = part.strip()
+        if not term:
+            continue
+        key = term.lower()
+        if key not in seen:
+            seen.add(key)
+            terms.append(term)
+    return "Термины и имена: " + ", ".join(terms) + "."
+
+
+def get_whisper_model():
+    global _whisper_model, _whisper_model_name
+    if _whisper_model is None:
+        with _whisper_lock:
+            if _whisper_model is None:
+                from faster_whisper import WhisperModel
+
+                cpu_threads = min(8, os.cpu_count() or 8)
+                last_exc = None
+                set_progress(
+                    "whisper",
+                    active=True,
+                    stage="downloading",
+                    detail="Скачивание (если первый раз, ~800 МБ) и загрузка large-v3-turbo в RAM...",
+                    percent=None,
+                    started_at=time.time(),
+                    est_sec=45,
+                    error=None,
+                )
+                for candidate in STT_MODEL_FALLBACKS:
+                    try:
+                        print(
+                            f"[Super-13] Loading faster-whisper ({candidate}, CPU int8, threads={cpu_threads})..."
+                        )
+                        set_progress(
+                            "whisper",
+                            detail=f"Загружаю {candidate} (CPU int8, 0 МБ VRAM)...",
+                        )
+                        _whisper_model = WhisperModel(
+                            candidate,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=cpu_threads,
+                        )
+                        _whisper_model_name = candidate
+                        set_progress(
+                            "whisper",
+                            active=False,
+                            stage="ready",
+                            detail=f"Готова: {candidate}",
+                            percent=100,
+                            error=None,
+                        )
+                        print(f"[Super-13] faster-whisper ready: {candidate}")
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        print(f"[Super-13] faster-whisper fallback from {candidate}: {exc}")
+                if _whisper_model is None:
+                    set_progress(
+                        "whisper",
+                        active=False,
+                        stage="error",
+                        detail="Не удалось загрузить Whisper",
+                        error=str(last_exc),
+                    )
+                    raise RuntimeError(f"Не удалось загрузить faster-whisper: {last_exc}")
+    return _whisper_model
+
+
+def _transcribe_file_sync(tmp_path: str, initial_prompt: str) -> str:
+    model = get_whisper_model()
+    segments, _ = model.transcribe(
+        tmp_path,
+        language="ru",
+        initial_prompt=initial_prompt,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 350},
+        beam_size=1,
+        best_of=1,
+        temperature=0.0,
+        without_timestamps=True,
+        condition_on_previous_text=False,
+    )
+    return " ".join(seg.text.strip() for seg in segments).strip()
+
+
+@app.get("/api/stt/status")
+async def stt_status() -> JSONResponse:
+    prog = get_progress_snapshot().get("whisper", {})
+    return JSONResponse(
+        {
+            "model": _whisper_model_name or DEFAULT_STT_MODEL,
+            "loaded": _whisper_model is not None,
+            "loading": bool(prog.get("active")),
+            "stage": prog.get("stage", "idle"),
+            "device": "cpu",
+            "compute_type": "int8",
+            "vram_mb": 0,
+            "default_vocab": DEFAULT_STT_VOCAB,
+        }
+    )
+
+
+@app.post("/api/stt/preload")
+async def stt_preload() -> JSONResponse:
+    if _whisper_model is not None:
+        return JSONResponse({"status": "ready", "model": _whisper_model_name or DEFAULT_STT_MODEL})
+    prog = get_progress_snapshot().get("whisper", {})
+    if prog.get("active"):
+        return JSONResponse({"status": "loading", "model": DEFAULT_STT_MODEL})
+
+    def _bg_load():
+        try:
+            get_whisper_model()
+        except Exception as exc:
+            print(f"[Super-13] Preload Whisper error: {exc}")
+
+    threading.Thread(target=_bg_load, daemon=True).start()
+    return JSONResponse({"status": "started", "model": DEFAULT_STT_MODEL})
+
+
+@app.post("/api/stt")
+async def speech_to_text(
+    audio: UploadFile = File(...),
+    vocab: Optional[str] = Form(default=None),
+) -> JSONResponse:
+    suffix = Path(audio.filename or "voice.webm").suffix or ".webm"
+    tmp_path = None
+    try:
+        data = await audio.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="Пустой аудиофайл")
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+
+        initial_prompt = build_stt_initial_prompt(vocab)
+        text = await asyncio.to_thread(_transcribe_file_sync, tmp_path, initial_prompt)
+        return JSONResponse(
+            {
+                "text": text,
+                "engine": "whisper",
+                "model": _whisper_model_name or DEFAULT_STT_MODEL,
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ошибка распознавания речи: {exc}")
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+# === Голоса: Ксения (CPU) первым номером по умолчанию + Дмитрий и Светлана (Онлайн) ===
+DEFAULT_TTS_VOICE = "silero:kseniya"
+AVAILABLE_VOICES = [
+    {"id": "silero:kseniya", "label": "Ксения • Костюм (Офлайн CPU)"},
+    {"id": "edge:ru-RU-DmitryNeural", "label": "Дмитрий • Онлайн (Муж.)"},
+    {"id": "edge:ru-RU-SvetlanaNeural", "label": "Светлана • Онлайн (Жен.)"},
+]
+
+_tts_model = None
+_tts_lock = threading.Lock()
+_edge_online_status: Optional[bool] = None
+_edge_cooldown_until: float = 0.0
+
+
+class TTSRequest(BaseModel):
+    text: str
+    voice: str = DEFAULT_TTS_VOICE
+    force_online_check: bool = False
+
+
+def clean_text_for_edge(raw_text: str) -> str:
+    text = re.sub(r"```[\s\S]*?```", " код на экране. ", raw_text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"\[\s*SYS[^\]]*\]", "", text)
+    text = re.sub(r"[*_#~>|\[\]]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+async def synthesize_edge_mp3(text: str, voice_name: str) -> bytes:
+    import edge_tts
+
+    clean = clean_text_for_edge(text)
+    if not clean:
+        return b""
+    communicate = edge_tts.Communicate(clean, voice_name)
+    out = bytearray()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            out.extend(chunk["data"])
+    return bytes(out)
+
+
+async def probe_edge_tts(timeout_sec: float = 3.0) -> bool:
+    global _edge_online_status, _edge_cooldown_until
+    try:
+        audio = await asyncio.wait_for(
+            synthesize_edge_mp3("Тест.", "ru-RU-DmitryNeural"),
+            timeout=timeout_sec,
+        )
+        ok = len(audio) > 100
+    except Exception:
+        ok = False
+    _edge_online_status = ok
+    if not ok:
+        _edge_cooldown_until = time.time() + 120.0
+    else:
+        _edge_cooldown_until = 0.0
+    print(f"[Super-13] Online TTS probe: {'ONLINE' if ok else 'OFFLINE -> Kseniya CPU'}")
+    return ok
+
+
+def _ensure_silero_file() -> Path:
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    if SILERO_MODEL_PATH.exists() and SILERO_MODEL_PATH.stat().st_size > 1_000_000:
+        return SILERO_MODEL_PATH
+
+    tmp_path = SILERO_MODEL_PATH.with_suffix(".pt.tmp")
+    started = time.time()
+    set_progress(
+        "silero",
+        active=True,
+        stage="downloading",
+        detail="Скачиваю голосовой модуль Ксении (silero_v4_ru.pt, ~100 МБ)...",
+        percent=0,
+        downloaded_mb=0.0,
+        total_mb=100.0,
+        started_at=started,
+        est_sec=20,
+        error=None,
+    )
+    try:
+        with httpx.stream("GET", SILERO_MODEL_URL, follow_redirects=True, timeout=180.0) as resp:
+            resp.raise_for_status()
+            total_bytes = int(resp.headers.get("content-length", "0") or "0")
+            total_mb = round(total_bytes / (1024 * 1024), 1) if total_bytes > 0 else 100.0
+            downloaded = 0
+            with open(tmp_path, "wb") as f:
+                for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    dl_mb = round(downloaded / (1024 * 1024), 1)
+                    pct = int(min(99, (downloaded / total_bytes) * 100)) if total_bytes > 0 else None
+                    set_progress(
+                        "silero",
+                        downloaded_mb=dl_mb,
+                        total_mb=total_mb,
+                        percent=pct,
+                        detail=f"Скачиваю голос Ксении: {dl_mb} / {total_mb} МБ",
+                    )
+        os.replace(tmp_path, SILERO_MODEL_PATH)
+        set_progress(
+            "silero",
+            active=False,
+            stage="ready",
+            percent=100,
+            detail="Голос Ксении скачан и готов",
+        )
+        return SILERO_MODEL_PATH
+    except Exception as exc:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        set_progress(
+            "silero",
+            active=False,
+            stage="error",
+            detail="Ошибка скачивания Silero",
+            error=str(exc),
+        )
+        raise
+
+
+def get_tts_model():
+    global _tts_model
+    if _tts_model is None:
+        import torch
+
+        model_path = _ensure_silero_file()
+        torch.set_num_threads(4)
+        importer = torch.package.PackageImporter(str(model_path))
+        model = importer.load_pickle("tts_models", "model")
+        model.to(torch.device("cpu"))
+        _tts_model = model
+    return _tts_model
+
+
+def prepare_silero_chunks(raw_text: str, max_len: int = 260, max_chunks: int = 14) -> List[str]:
+    text = clean_text_for_edge(raw_text)
+    text = re.sub(r"[A-Za-z0-9_/@#$%^&+=]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return []
+
+    sentences = re.split(r"(?<=[.!?…])\s+", text)
+    chunks: List[str] = []
+    for s in sentences:
+        s = s.strip()
+        if not s or not re.search(r"[а-яА-ЯёЁ]", s):
+            continue
+        if len(s) <= max_len:
+            chunks.append(s)
+        else:
+            parts = re.split(r"(?<=[,;:])\s+|\s+[—-]\s+", s)
+            buf = ""
+            for p in parts:
+                p = p.strip()
+                if not p:
+                    continue
+                if len(buf) + len(p) + 1 <= max_len:
+                    buf = f"{buf} {p}".strip() if buf else p
+                else:
+                    if buf:
+                        chunks.append(buf)
+                    buf = p[:max_len]
+            if buf:
+                chunks.append(buf)
+
+    return [c for c in chunks if re.search(r"[а-яА-ЯёЁ]", c)][:max_chunks]
+
+
+def build_silero_ssml(chunk: str) -> str:
+    safe = html.escape(chunk, quote=False)
+    safe = re.sub(r"([,;:])\s+", r'\1 <break time="145ms"/> ', safe)
+    safe = re.sub(r"\s+[—-]\s+", ' <break time="175ms"/> ', safe)
+    return f'<speak><prosody rate="medium">{safe}</prosody></speak>'
+
+
+def synthesize_silero_wav_sync(text: str, speaker: str = "kseniya") -> bytes:
+    chunks = prepare_silero_chunks(text)
+    if not chunks:
+        return b""
+
+    import torch
+
+    sample_rate = 48000
+    with _tts_lock:
+        model = get_tts_model()
+        audio_parts = []
+        sentence_pause = torch.zeros(int(sample_rate * 0.32), dtype=torch.float32)
+        for chunk in chunks:
+            wav = None
+            try:
+                ssml = build_silero_ssml(chunk)
+                wav = model.apply_tts(
+                    ssml_text=ssml,
+                    speaker=speaker,
+                    sample_rate=sample_rate,
+                    put_accent=True,
+                    put_yo=True,
+                )
+            except Exception:
+                wav = None
+
+            if wav is None:
+                try:
+                    wav = model.apply_tts(
+                        text=chunk,
+                        speaker=speaker,
+                        sample_rate=sample_rate,
+                        put_accent=True,
+                        put_yo=True,
+                    )
+                except Exception:
+                    continue
+
+            audio_parts.append(wav)
+            audio_parts.append(sentence_pause)
+
+        if not audio_parts:
+            return b""
+        full_audio = torch.cat(audio_parts, dim=0)
+        pcm16 = full_audio.clamp(-1.0, 1.0).mul(32767.0).short().cpu().numpy().tobytes()
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16)
+    return buf.getvalue()
+
+
+@app.get("/api/tts/status")
+async def tts_status(recheck: bool = False) -> JSONResponse:
+    if recheck or _edge_online_status is None:
+        ok = await probe_edge_tts(timeout_sec=3.0)
+    else:
+        ok = _edge_online_status and (time.time() >= _edge_cooldown_until)
+    return JSONResponse(
+        {
+            "online_tts_available": ok,
+            "default_voice": DEFAULT_TTS_VOICE,
+            "fallback_voice": DEFAULT_TTS_VOICE,
+            "voices": AVAILABLE_VOICES,
+        }
+    )
+
+
+@app.post("/api/tts")
+async def text_to_speech(req: TTSRequest) -> Response:
+    global _edge_online_status, _edge_cooldown_until
+    voice_id = (req.voice or DEFAULT_TTS_VOICE).strip()
+    used_fallback = False
+
+    if voice_id.startswith("edge:"):
+        edge_name = voice_id.split(":", 1)[1]
+        in_cooldown = (not req.force_online_check) and (time.time() < _edge_cooldown_until)
+        if not in_cooldown:
+            try:
+                mp3_bytes = await asyncio.wait_for(
+                    synthesize_edge_mp3(req.text, edge_name), timeout=3.5
+                )
+                if not mp3_bytes:
+                    return Response(status_code=204)
+                _edge_online_status = True
+                _edge_cooldown_until = 0.0
+                return Response(
+                    content=mp3_bytes,
+                    media_type="audio/mpeg",
+                    headers={"X-TTS-Voice-Used": voice_id},
+                )
+            except Exception as exc:
+                print(f"[Super-13] Online TTS slow/offline ({exc}) -> switching to Kseniya CPU")
+                _edge_online_status = False
+                _edge_cooldown_until = time.time() + 120.0
+                used_fallback = True
+        else:
+            used_fallback = True
+
+    try:
+        wav_bytes = await asyncio.to_thread(synthesize_silero_wav_sync, req.text, "kseniya")
+        if not wav_bytes:
+            return Response(status_code=204)
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={
+                "X-TTS-Voice-Used": DEFAULT_TTS_VOICE,
+                "X-TTS-Fallback": "1" if used_fallback else "0",
+            },
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ошибка синтеза речи: {exc}")
+
+
+class ChatRequest(BaseModel):
+    session_id: Optional[str] = None
+    role: str = "bort"
+    mode: str = "chat"
+    message: str
+    image_data_url: Optional[str] = None
+    temperature: float = 0.7
+
+
+@app.get("/api/config")
+async def get_config() -> JSONResponse:
+    cfg = load_config()
+    callsign = cfg.get("callsign", "Борт")
+    roles = build_role_prompts(callsign)
+    roadmap_text = ""
+    roadmap_rel = cfg.get("paths", {}).get("roadmap_file", "docs/ROADMAP.md")
+    roadmap_path = BASE_DIR / roadmap_rel
+    if roadmap_path.exists():
+        roadmap_text = roadmap_path.read_text(encoding="utf-8")
+    return JSONResponse(
+        {
+            "platform": cfg.get("platform", "Сверх-13"),
+            "version": APP_VERSION,
+            "callsign": callsign,
+            "alt_callsigns": cfg.get("alt_callsigns", ["Тринадцатый"]),
+            "lm_studio_url": cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1"),
+            "models": cfg.get("lm_studio", {}).get("models", {}),
+            "roles": list(roles.values()),
+            "default_voice": DEFAULT_TTS_VOICE,
+            "voices": AVAILABLE_VOICES,
+            "stt_model": _whisper_model_name or DEFAULT_STT_MODEL,
+            "stt_default_vocab": DEFAULT_STT_VOCAB,
+            "roadmap": roadmap_text,
+        }
+    )
+
+
+@app.get("/api/health")
+async def health_check() -> JSONResponse:
+    cfg = load_config()
+    lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+    loaded = await get_loaded_models(lm_url)
+    lm_online = loaded is not None
+    return JSONResponse(
+        {
+            "server": "online",
+            "lm_studio": "online" if lm_online else "offline",
+            "loaded_models": loaded or [],
+        }
+    )
+
+
+@app.get("/api/history")
+async def get_history() -> JSONResponse:
+    cfg = load_config()
+    hist_path = ensure_storage(cfg)
+    data = load_history(hist_path)
+    sessions_summary = [
+        {
+            "id": s.get("id"),
+            "title": s.get("title", "Новый диалог"),
+            "role": s.get("role", "bort"),
+            "mode": s.get("mode", "chat"),
+            "updated_at": s.get("updated_at", 0),
+            "message_count": len(s.get("messages", [])),
+        }
+        for s in sorted(data.get("sessions", []), key=lambda x: x.get("updated_at", 0), reverse=True)
+    ]
+    return JSONResponse({"sessions": sessions_summary})
+
+
+@app.get("/api/history/{session_id}")
+async def get_session(session_id: str) -> JSONResponse:
+    cfg = load_config()
+    hist_path = ensure_storage(cfg)
+    data = load_history(hist_path)
+    for s in data.get("sessions", []):
+        if s.get("id") == session_id:
+            return JSONResponse(s)
+    raise HTTPException(status_code=404, detail="Сессия не найдена")
+
+
+@app.delete("/api/history/{session_id}")
+async def delete_session(session_id: str) -> JSONResponse:
+    cfg = load_config()
+    hist_path = ensure_storage(cfg)
+    data = load_history(hist_path)
+    before = len(data.get("sessions", []))
+    data["sessions"] = [s for s in data.get("sessions", []) if s.get("id") != session_id]
+    if len(data["sessions"]) == before:
+        raise HTTPException(status_code=404, detail="Сессия не найдена")
+    save_history(hist_path, data)
+    return JSONResponse({"status": "deleted", "id": session_id})
+
+
+def upsert_message(
+    hist_path: Path,
+    session_id: str,
+    role_key: str,
+    mode: str,
+    user_text: str,
+    assistant_text: str,
+    has_image: bool = False,
+) -> None:
+    data = load_history(hist_path)
+    sessions = data.setdefault("sessions", [])
+    target = next((s for s in sessions if s.get("id") == session_id), None)
+    now = int(time.time())
+    if target is None:
+        clean_title = (user_text.strip() or "Разбор изображения")[:48]
+        target = {
+            "id": session_id,
+            "title": clean_title,
+            "role": role_key,
+            "mode": mode,
+            "created_at": now,
+            "updated_at": now,
+            "messages": [],
+        }
+        sessions.append(target)
+
+    target["role"] = role_key
+    target["updated_at"] = now
+    target["messages"].append(
+        {"sender": "user", "text": user_text, "has_image": has_image, "ts": now}
+    )
+    target["messages"].append(
+        {"sender": "assistant", "role": role_key, "text": assistant_text, "ts": now}
+    )
+    save_history(hist_path, data)
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatRequest) -> StreamingResponse:
+    cfg = load_config()
+    hist_path = ensure_storage(cfg)
+    callsign = cfg.get("callsign", "Борт")
+    roles = build_role_prompts(callsign)
+    role_key = req.role if req.role in roles else "bort"
+    role_info = roles[role_key]
+
+    session_id = req.session_id or str(uuid.uuid4())
+    data = load_history(hist_path)
+    existing = next((s for s in data.get("sessions", []) if s.get("id") == session_id), None)
+
+    lm_cfg = cfg.get("lm_studio", {})
+    lm_url = lm_cfg.get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+    timeout_sec = float(lm_cfg.get("timeout_sec", 120))
+    model_name = lm_cfg.get("models", {}).get(role_key, "local-model")
+
+    system_prompt = role_info["system_prompt"]
+    if req.mode == "inspect":
+        system_prompt += (
+            " Сейчас активна вкладка «Разбор»: внимательно изучи приложенный текст, код, "
+            "лог или изображение, выдели главное, найди ошибки и дай чёткий вывод."
+        )
+
+    messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    if existing:
+        for m in existing.get("messages", [])[-8:]:
+            api_role = "user" if m.get("sender") == "user" else "assistant"
+            messages.append({"role": api_role, "content": m.get("text", "")})
+
+    if req.image_data_url:
+        user_content: Any = [
+            {"type": "text", "text": req.message or "Разбери это изображение."},
+            {"type": "image_url", "image_url": {"url": req.image_data_url}},
+        ]
+    else:
+        user_content = req.message
+
+    messages.append({"role": "user", "content": user_content})
+
+    async def event_generator():
+        nonlocal model_name
+        yield f"data: {json.dumps({'type': 'meta', 'session_id': session_id, 'role': role_key}, ensure_ascii=False)}\n\n"
+
+        loaded = await get_loaded_models(lm_url)
+
+        if loaded is None:
+            if find_lms_cli():
+                yield f"data: {json.dumps({'type': 'status', 'text': '[ SYS // КОНТУР ОФЛАЙН ] Поднимаю локальный шлюз LM Studio...'}, ensure_ascii=False)}\n\n"
+                try:
+                    await asyncio.to_thread(_run_lms, ["server", "start"], 20)
+                    await asyncio.sleep(2.0)
+                    loaded = await get_loaded_models(lm_url)
+                except Exception:
+                    loaded = None
+            if loaded is None:
+                err_msg = "[ SYS // НЕТ СОПРЯЖЕНИЯ ] Шлюз LM Studio недоступен. Открой приложение — дальше ядро подниму сам."
+                yield f"data: {json.dumps({'type': 'error', 'error': err_msg}, ensure_ascii=False)}\n\n"
+                return
+
+        target_family = detect_target_family(role_key, req.mode, req.message)
+        has_lms = bool(find_lms_cli())
+
+        if len(loaded) > 0 and has_lms:
+            current_low = loaded[0].lower()
+            wrong_family = (
+                (target_family == "gemma" and "gemma" not in current_low)
+                or (target_family == "qwen" and "qwen" not in current_low)
+            )
+            if wrong_family:
+                candidate = await asyncio.to_thread(pick_local_model_to_load, model_name, target_family)
+                if candidate and target_family in candidate.lower():
+                    short_name = candidate.split("/")[-1]
+                    if target_family == "qwen":
+                        cue = "Задача серьёзная — подключаю Кварца. Перезагрузка ядра займёт секунд десять, сейчас вернусь."
+                        st = f"[ SYS // СМЕНА КАРТРИДЖА ] Подключаю Кварца ({short_name}, ~10 сек)..."
+                    else:
+                        cue = "Переключаюсь на Гемму для быстрого диалога, дай мне пару секунд."
+                        st = f"[ SYS // СМЕНА КАРТРИДЖА ] Переключаюсь на быструю Гемму ({short_name}, ~7 сек)..."
+                    yield f"data: {json.dumps({'type': 'voice_cue', 'text': cue}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'status', 'text': st}, ensure_ascii=False)}\n\n"
+                    try:
+                        await asyncio.to_thread(_run_lms, ["unload", "--all"], 30)
+                        res = await asyncio.to_thread(_run_lms, ["load", candidate, "--yes"], 120)
+                        if res.returncode == 0:
+                            for _ in range(18):
+                                new_loaded = await get_loaded_models(lm_url)
+                                if new_loaded:
+                                    loaded = new_loaded
+                                    break
+                                await asyncio.sleep(0.7)
+                    except Exception:
+                        pass
+
+        if len(loaded) == 0:
+            if has_lms:
+                target_model = await asyncio.to_thread(pick_local_model_to_load, model_name, target_family)
+                if target_model:
+                    short_name = target_model.split("/")[-1]
+                    if target_family == "qwen":
+                        cue = "Ядро спит — бужу Кварца для сложной задачи, подожди секунд десять."
+                    else:
+                        cue = "Ядро в спящем режиме — бужу Гемму, дай мне секунд семь."
+                    yield f"data: {json.dumps({'type': 'voice_cue', 'text': cue}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'status', 'text': f'[ SYS // ПРОБУЖДЕНИЕ ЯДРА ] Загружаю {short_name} в VRAM...'}, ensure_ascii=False)}\n\n"
+                    try:
+                        res = await asyncio.to_thread(_run_lms, ["load", target_model, "--yes"], 120)
+                        if res.returncode == 0:
+                            for _ in range(18):
+                                loaded = await get_loaded_models(lm_url)
+                                if loaded:
+                                    break
+                                await asyncio.sleep(0.7)
+                    except Exception:
+                        pass
+
+            if not loaded:
+                err_msg = "[ SYS // СБОЙ ИНИЦИАЛИЗАЦИИ ] Не удалось поднять картридж через lms CLI. Проверь наличие модели в LM Studio."
+                yield f"data: {json.dumps({'type': 'error', 'error': err_msg}, ensure_ascii=False)}\n\n"
+                return
+
+        active_model = model_name if model_name in loaded else loaded[0]
+        short_active = active_model.split("/")[-1]
+        yield f"data: {json.dumps({'type': 'status', 'text': f'⚡ {short_active} // генерирую ответ...'}, ensure_ascii=False)}\n\n"
+
+        full_reply: List[str] = []
+        payload: Dict[str, Any] = {
+            "model": active_model,
+            "messages": messages,
+            "temperature": req.temperature,
+            "stream": True,
+        }
+        if req.mode == "chat" and role_key != "quartz":
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        try:
+            async with httpx.AsyncClient(timeout=timeout_sec) as client:
+                async with client.stream(
+                    "POST", f"{lm_url}/chat/completions", json=payload
+                ) as response:
+                    if response.status_code != 200:
+                        err_body = await response.aread()
+                        err_msg = f"[ SYS // ОШИБКА ШЛЮЗА {response.status_code} ] {err_body.decode('utf-8', errors='ignore')[:180]}"
+                        yield f"data: {json.dumps({'type': 'error', 'error': err_msg}, ensure_ascii=False)}\n\n"
+                        return
+
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(raw)
+                            delta_obj = chunk.get("choices", [{}])[0].get("delta", {})
+                            reasoning = delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or ""
+                            if reasoning and not full_reply:
+                                yield f"data: {json.dumps({'type': 'status', 'text': f'💭 {short_active} // обдумывает (можно отключить Thinking в LM Studio)...'}, ensure_ascii=False)}\n\n"
+                            delta = delta_obj.get("content", "")
+                            if delta:
+                                full_reply.append(delta)
+                                yield f"data: {json.dumps({'type': 'delta', 'content': delta}, ensure_ascii=False)}\n\n"
+                        except json.JSONDecodeError:
+                            continue
+        except httpx.ConnectError:
+            err_msg = "[ SYS // ПОТЕРЯ СВЯЗИ ] Локальный шлюз LM Studio (порт 1234) не отвечает."
+            yield f"data: {json.dumps({'type': 'error', 'error': err_msg}, ensure_ascii=False)}\n\n"
+            return
+        except Exception as exc:
+            err_msg = f"[ SYS // СБОЙ ПОТОКА ] {exc}"
+            yield f"data: {json.dumps({'type': 'error', 'error': err_msg}, ensure_ascii=False)}\n\n"
+            return
+
+        final_text = "".join(full_reply).strip()
+        if final_text:
+            upsert_message(
+                hist_path=hist_path,
+                session_id=session_id,
+                role_key=role_key,
+                mode=req.mode,
+                user_text=req.message,
+                assistant_text=final_text,
+                has_image=bool(req.image_data_url),
+            )
+        yield f"data: {json.dumps({'type': 'done', 'session_id': session_id}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+# === Модуль «Синт» (ComfyUI Auto-Wake + Фото + Видео) + «Зеро» (выгрузка VRAM) ===
+CONCEPTS_DIR = BASE_DIR / "data" / "concepts"
+CONCEPTS_META = CONCEPTS_DIR / "concepts.json"
+VIDEOS_DIR = BASE_DIR / "data" / "videos"
+VIDEOS_META = VIDEOS_DIR / "videos.json"
+_comfy_proc = None
+
+
+def _ensure_concepts_dir() -> None:
+    CONCEPTS_DIR.mkdir(parents=True, exist_ok=True)
+    if not CONCEPTS_META.exists():
+        CONCEPTS_META.write_text(json.dumps({"items": []}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_concepts_meta() -> List[Dict[str, Any]]:
+    _ensure_concepts_dir()
+    try:
+        data = json.loads(CONCEPTS_META.read_text(encoding="utf-8"))
+        items = data.get("items", [])
+        return [it for it in items if (CONCEPTS_DIR / it.get("filename", "")).exists()]
+    except Exception:
+        return []
+
+
+def _save_concepts_meta(items: List[Dict[str, Any]]) -> None:
+    _ensure_concepts_dir()
+    tmp = CONCEPTS_META.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"items": items[:60]}, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, CONCEPTS_META)
+
+
+def _ensure_videos_dir() -> None:
+    VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+    if not VIDEOS_META.exists():
+        VIDEOS_META.write_text(json.dumps({"items": []}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_videos_meta() -> List[Dict[str, Any]]:
+    _ensure_videos_dir()
+    try:
+        data = json.loads(VIDEOS_META.read_text(encoding="utf-8"))
+        items = data.get("items", [])
+        return [it for it in items if (VIDEOS_DIR / it.get("filename", "")).exists()]
+    except Exception:
+        return []
+
+
+def _save_videos_meta(items: List[Dict[str, Any]]) -> None:
+    _ensure_videos_dir()
+    tmp = VIDEOS_META.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"items": items[:40]}, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, VIDEOS_META)
+
+
+def _get_comfy_cfg() -> Dict[str, str]:
+    cfg = load_config()
+    c = cfg.get("comfyui", {})
+    return {
+        "base_url": c.get("base_url", "http://127.0.0.1:8188").rstrip("/"),
+        "root_dir": c.get("root_dir", r"G:\AI\StabilityMatrix"),
+    }
+
+
+def _find_comfy_launch_cmd(root_dir: str) -> Optional[Dict[str, Any]]:
+    root = Path(root_dir)
+    if not root.exists():
+        return None
+    pkg_dir = root / "Data" / "Packages"
+    candidates = []
+    if pkg_dir.exists():
+        for p in pkg_dir.iterdir():
+            if p.is_dir() and "comfy" in p.name.lower():
+                candidates.append(p)
+    candidates.append(root / "ComfyUI")
+    candidates.append(root)
+
+    for cdir in candidates:
+        main_py = cdir / "main.py"
+        if not main_py.exists():
+            continue
+        for py_rel in [
+            "venv/Scripts/python.exe",
+            ".venv/Scripts/python.exe",
+            "python_embeded/python.exe",
+        ]:
+            py_exe = cdir / py_rel
+            if py_exe.exists():
+                return {
+                    "cmd": [str(py_exe), str(main_py), "--listen", "127.0.0.1", "--port", "8188"],
+                    "cwd": str(cdir),
+                }
+    return None
+
+
+async def _ensure_comfy_running(comfy_url: str, root_dir: str, progress_key: str = "photo") -> bool:
+    global _comfy_proc
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            r = await client.get(f"{comfy_url}/system_stats")
+            if r.status_code == 200:
+                return True
+    except Exception:
+        pass
+
+    launch = _find_comfy_launch_cmd(root_dir)
+    if not launch:
+        return False
+
+    set_progress(
+        progress_key,
+        active=True,
+        stage="downloading",
+        detail="Синт спит (экономим ПК) — запускаю ComfyUI в фоне (~15–25 сек)...",
+        percent=12,
+        started_at=time.time(),
+        est_sec=25,
+        error=None,
+    )
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        _comfy_proc = subprocess.Popen(
+            launch["cmd"],
+            cwd=launch["cwd"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+    except Exception:
+        return False
+
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        for _ in range(45):
+            await asyncio.sleep(1.0)
+            try:
+                r = await client.get(f"{comfy_url}/system_stats")
+                if r.status_code == 200:
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+async def _fetch_comfy_models(comfy_url: str) -> Optional[Dict[str, List[str]]]:
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            r_ckpt = await client.get(f"{comfy_url}/object_info/CheckpointLoaderSimple")
+            if r_ckpt.status_code != 200:
+                return None
+            ckpts = (
+                r_ckpt.json()
+                .get("CheckpointLoaderSimple", {})
+                .get("input", {})
+                .get("required", {})
+                .get("ckpt_name", [[]])[0]
+            )
+            unets: List[str] = []
+            single_clips: List[str] = []
+            dual_clips: List[str] = []
+            vaes: List[str] = []
+
+            for node_name, key_name, target_list in [
+                ("UNETLoader", "unet_name", unets),
+                ("CLIPLoader", "clip_name", single_clips),
+                ("DualCLIPLoader", "clip_name1", dual_clips),
+                ("VAELoader", "vae_name", vaes),
+            ]:
+                try:
+                    r = await client.get(f"{comfy_url}/object_info/{node_name}")
+                    if r.status_code == 200:
+                        vals = (
+                            r.json()
+                            .get(node_name, {})
+                            .get("input", {})
+                            .get("required", {})
+                            .get(key_name, [[]])[0]
+                        )
+                        if isinstance(vals, list):
+                            target_list.extend(str(x) for x in vals)
+                except Exception:
+                    pass
+
+            all_clips = list(dict.fromkeys(single_clips + dual_clips))
+            return {
+                "checkpoints": [str(x) for x in (ckpts if isinstance(ckpts, list) else [])],
+                "unets": unets,
+                "clips": all_clips,
+                "vaes": vaes,
+            }
+    except Exception:
+        return None
+
+
+async def _fetch_available_video_nodes(comfy_url: str) -> List[str]:
+    check_nodes = [
+        "VHS_VideoCombine",
+        "SaveWEBM",
+        "SaveAnimatedWEBP",
+        "EmptyHunyuanLatentVideo",
+        "EmptyLTXVLatentVideo",
+        "LTXVConditioning",
+        "LTXVScheduler",
+    ]
+    found: List[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            for node in check_nodes:
+                try:
+                    r = await client.get(f"{comfy_url}/object_info/{node}")
+                    if r.status_code == 200 and node in r.json():
+                        found.append(node)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return found
+
+
+def _detect_model_family(name: str) -> str:
+    low = (name or "").lower()
+    if "z_image" in low or "z-image" in low or "zimage" in low:
+        return "z_image"
+    if "flux2" in low or "flux.2" in low or "klein" in low:
+        return "flux2_klein"
+    if "qwen" in low:
+        return "qwen_image"
+    if "flux" in low:
+        return "flux1"
+    return "sdxl"
+
+
+def _detect_video_family(name: str) -> Optional[str]:
+    low = (name or "").lower()
+    if "wan" in low and ("t2v" in low or "i2v" in low or "2.1" in low or "2.2" in low or "video" in low):
+        return "wan"
+    if "ltx" in low:
+        return "ltxv"
+    if "hunyuan" in low and "video" in low:
+        return "hunyuan"
+    if "cogvideo" in low or "mochi" in low or "svd" in low:
+        return "other_video"
+    return None
+
+
+def _pick_first_matching(items: List[str], keywords: List[str]) -> Optional[str]:
+    for kw in keywords:
+        for it in items:
+            if kw in it.lower():
+                return it
+    return items[0] if items else None
+
+
+class PhotoGenerateRequest(BaseModel):
+    prompt: str
+    width: int = 1024
+    height: int = 1024
+    steps: Optional[int] = None
+    checkpoint: Optional[str] = None
+    use_llm_translate: bool = True
+
+
+class VideoGenerateRequest(BaseModel):
+    prompt: str
+    width: int = 832
+    height: int = 480
+    frames: int = 33
+    fps: int = 16
+    steps: Optional[int] = None
+    model: Optional[str] = None
+    use_llm_translate: bool = True
+
+
+async def _translate_prompt_via_lm(ru_prompt: str, is_video: bool = False) -> str:
+    cfg = load_config()
+    lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+    loaded = await get_loaded_models(lm_url)
+    if not loaded:
+        return ru_prompt
+    kind = "video generation (include natural motion and camera movement)" if is_video else "image generation"
+    payload = {
+        "model": loaded[0],
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    f"Translate the user's Russian prompt into a literal, accurate English prompt for {kind}. "
+                    "Preserve the exact subject and intent without censoring, sanitizing, or replacing words. "
+                    "Output ONLY the English prompt without quotes or explanations."
+                ),
+            },
+            {"role": "user", "content": ru_prompt},
+        ],
+        "temperature": 0.4,
+        "max_tokens": 140,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=18.0) as client:
+            r = await client.post(f"{lm_url}/chat/completions", json=payload)
+            if r.status_code == 200:
+                txt = (
+                    r.json()
+                    .get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", "")
+                    .strip()
+                )
+                txt = re.sub(r"<think>[\s\S]*?</think>", "", txt).strip().strip('"').strip("'")
+                if txt:
+                    return txt
+    except Exception:
+        pass
+    return ru_prompt
+
+
+def _build_checkpoint_workflow(
+    ckpt_name: str,
+    positive_prompt: str,
+    width: int,
+    height: int,
+    steps: int,
+    seed: int,
+) -> Dict[str, Any]:
+    fam = _detect_model_family(ckpt_name)
+    is_fast = fam in ("z_image", "flux2_klein", "flux1") or any(
+        w in ckpt_name.lower() for w in ("turbo", "schnell", "lightning")
+    )
+    cfg_val = 1.0 if fam in ("z_image", "flux2_klein", "flux1") else (2.5 if fam == "qwen_image" else (2.0 if is_fast else 6.5))
+    sampler = "euler" if is_fast else "dpmpp_2m"
+    scheduler = "simple" if is_fast else "karras"
+    neg_text = "" if fam in ("z_image", "flux2_klein", "flux1") else "blurry, low quality, watermark, deformed"
+
+    return {
+        "3": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": max(1, min(40, int(steps))),
+                "cfg": cfg_val,
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "denoise": 1.0,
+                "model": ["4", 0],
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["5", 0],
+            },
+        },
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt_name}},
+        "5": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {
+                "width": max(512, min(1536, int(width))),
+                "height": max(512, min(1536, int(height))),
+                "batch_size": 1,
+            },
+        },
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["4", 1]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": neg_text, "clip": ["4", 1]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "Super13_Concept", "images": ["8", 0]}},
+    }
+
+
+def _build_nextgen_unet_workflow(
+    family: str,
+    unet_name: str,
+    clips: List[str],
+    vaes: List[str],
+    positive_prompt: str,
+    width: int,
+    height: int,
+    steps: int,
+    seed: int,
+) -> Dict[str, Any]:
+    weight_dtype = "fp8_e4m3fn"
+
+    if family == "z_image":
+        clip_name = _pick_first_matching(clips, ["qwen_3_4b", "qwen3_4b", "qwen_3", "qwen"])
+        vae_name = _pick_first_matching(vaes, ["ae.safetensors", "flux", "z_image", "z-image"])
+        clip_type = "lumina2"
+        cfg_val = 1.0
+    elif family == "flux2_klein":
+        clip_name = _pick_first_matching(clips, ["qwen_3_4b", "qwen_3_8b", "qwen3", "qwen"])
+        vae_name = _pick_first_matching(vaes, ["flux2", "ae.safetensors", "flux"])
+        clip_type = "flux2"
+        cfg_val = 1.0
+    elif family == "qwen_image":
+        clip_name = _pick_first_matching(clips, ["qwen_2.5_vl", "qwen2.5", "qwen_vl", "qwen"])
+        vae_name = _pick_first_matching(vaes, ["qwen_image", "qwen", "ae.safetensors"])
+        clip_type = "qwen_image"
+        cfg_val = 2.5
+    else:
+        clip_t5 = _pick_first_matching(clips, ["t5"])
+        clip_l = _pick_first_matching(clips, ["clip_l"])
+        vae_name = _pick_first_matching(vaes, ["ae.safetensors", "flux"])
+        if not clip_t5 or not clip_l or not vae_name:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Для {unet_name} не хватает CLIP (T5/CLIP-L) или VAE в ComfyUI.",
+            )
+        return {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": weight_dtype}},
+            "2": {"class_type": "DualCLIPLoader", "inputs": {"clip_name1": clip_t5, "clip_name2": clip_l, "type": "flux"}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["2", 0]}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
+            "6": {"class_type": "EmptyLatentImage", "inputs": {"width": max(512, min(1536, int(width))), "height": max(512, min(1536, int(height))), "batch_size": 1}},
+            "7": {"class_type": "KSampler", "inputs": {"seed": seed, "steps": max(1, min(40, int(steps))), "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0, "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0]}},
+            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+            "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "Super13_Concept", "images": ["8", 0]}},
+        }
+
+    if not clip_name or not vae_name:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Модель {unet_name} найдена, но не хватает текстового энкодера (CLIP: {clip_name or 'нет'}) "
+                f"или VAE ({vae_name or 'нет'}) в папках text_encoders / vae."
+            ),
+        )
+
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": weight_dtype}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": clip_type}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["2", 0]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
+        "6": {
+            "class_type": "EmptySD3LatentImage",
+            "inputs": {
+                "width": max(512, min(1536, int(width))),
+                "height": max(512, min(1536, int(height))),
+                "batch_size": 1,
+            },
+        },
+        "7": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": max(1, min(40, int(steps))),
+                "cfg": cfg_val,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+                "model": ["1", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["6", 0],
+            },
+        },
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "Super13_Concept", "images": ["8", 0]}},
+    }
+
+
+def _build_video_save_node(avail_nodes: List[str], images_ref: List[Any], fps: int) -> Dict[str, Any]:
+    if "VHS_VideoCombine" in avail_nodes:
+        return {
+            "class_type": "VHS_VideoCombine",
+            "inputs": {
+                "images": images_ref,
+                "frame_rate": int(fps),
+                "loop_count": 0,
+                "filename_prefix": "Super13_Video",
+                "format": "video/h264-mp4",
+                "pingpong": False,
+                "save_output": True,
+            },
+        }
+    if "SaveWEBM" in avail_nodes:
+        return {
+            "class_type": "SaveWEBM",
+            "inputs": {
+                "images": images_ref,
+                "filename_prefix": "Super13_Video",
+                "codec": "vp9",
+                "fps": float(fps),
+                "crf": 32.0,
+            },
+        }
+    return {
+        "class_type": "SaveAnimatedWEBP",
+        "inputs": {
+            "images": images_ref,
+            "filename_prefix": "Super13_Video",
+            "fps": float(fps),
+            "lossless": False,
+            "quality": 82,
+            "method": "default",
+        },
+    }
+
+
+def _build_video_workflow(
+    family: str,
+    model_name: str,
+    is_ckpt: bool,
+    clips: List[str],
+    vaes: List[str],
+    avail_nodes: List[str],
+    positive_prompt: str,
+    width: int,
+    height: int,
+    frames: int,
+    fps: int,
+    steps: int,
+    seed: int,
+) -> Dict[str, Any]:
+    w = max(256, min(1280, int(width) // 32 * 32))
+    h = max(256, min(1280, int(height) // 32 * 32))
+    length = max(9, min(97, int(frames)))
+    save_node = _build_video_save_node(avail_nodes, ["8", 0], fps)
+
+    if family == "ltxv":
+        clip_name = _pick_first_matching(clips, ["t5xxl", "t5"])
+        if not clip_name:
+            raise HTTPException(status_code=400, detail=f"Для LTX-Video ({model_name}) не найден T5 CLIP в text_encoders.")
+        if is_ckpt:
+            wf: Dict[str, Any] = {
+                "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": model_name}},
+                "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": "ltxv"}},
+                "4": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["2", 0]}},
+                "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "low quality, worst quality, deformed, blurry", "clip": ["2", 0]}},
+                "6": {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": w, "height": h, "length": length, "batch_size": 1}},
+                "7": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "seed": seed,
+                        "steps": max(4, min(40, int(steps))),
+                        "cfg": 3.0,
+                        "sampler_name": "euler",
+                        "scheduler": "simple",
+                        "denoise": 1.0,
+                        "model": ["1", 0],
+                        "positive": ["4", 0],
+                        "negative": ["5", 0],
+                        "latent_image": ["6", 0],
+                    },
+                },
+                "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["1", 2]}},
+                "9": save_node,
+            }
+            return wf
+        vae_name = _pick_first_matching(vaes, ["ltx", "ae.safetensors"])
+        if not vae_name:
+            raise HTTPException(status_code=400, detail=f"Для {model_name} не найден VAE в ComfyUI.")
+        return {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model_name, "weight_dtype": "fp8_e4m3fn"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": "ltxv"}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["2", 0]}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "low quality, worst quality, deformed, blurry", "clip": ["2", 0]}},
+            "6": {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": w, "height": h, "length": length, "batch_size": 1}},
+            "7": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": seed,
+                    "steps": max(4, min(40, int(steps))),
+                    "cfg": 3.0,
+                    "sampler_name": "euler",
+                    "scheduler": "simple",
+                    "denoise": 1.0,
+                    "model": ["1", 0],
+                    "positive": ["4", 0],
+                    "negative": ["5", 0],
+                    "latent_image": ["6", 0],
+                },
+            },
+            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+            "9": save_node,
+        }
+
+    # Wan 2.1 / 2.2 и HunyuanVideo (UNET + CLIP + VAE + EmptyHunyuanLatentVideo)
+    clip_name = _pick_first_matching(clips, ["umt5", "t5xxl", "t5", "qwen"])
+    vae_name = _pick_first_matching(vaes, ["wan", "hunyuan", "ae.safetensors"])
+    if not clip_name or not vae_name:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Видео-модель {model_name} найдена, но не хватает CLIP ({clip_name or 'нет'}) "
+                f"или VAE ({vae_name or 'нет'}) в папках text_encoders / vae."
+            ),
+        )
+    clip_type = "wan" if family == "wan" else "hunyuan_video"
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model_name, "weight_dtype": "fp8_e4m3fn"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": clip_type}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["2", 0]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "static, blurry, low quality, deformed, watermark", "clip": ["2", 0]}},
+        "6": {
+            "class_type": "EmptyHunyuanLatentVideo",
+            "inputs": {"width": w, "height": h, "length": length, "batch_size": 1},
+        },
+        "7": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": max(4, min(40, int(steps))),
+                "cfg": 6.0 if family == "wan" else 1.0,
+                "sampler_name": "uni_pc" if family == "wan" else "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+                "model": ["1", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["6", 0],
+            },
+        },
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+        "9": save_node,
+    }
+
+
+@app.get("/api/photo/status")
+async def photo_status() -> JSONResponse:
+    ccfg = _get_comfy_cfg()
+    models = await _fetch_comfy_models(ccfg["base_url"])
+    online = models is not None
+    can_autostart = _find_comfy_launch_cmd(ccfg["root_dir"]) is not None
+    all_models: List[Dict[str, str]] = []
+    if models:
+        for u in models["unets"]:
+            if _detect_video_family(u) is None:
+                all_models.append({"id": f"unet:{u}", "name": u, "family": _detect_model_family(u)})
+        for c in models["checkpoints"]:
+            if _detect_video_family(c) is None:
+                all_models.append({"id": f"ckpt:{c}", "name": c, "family": _detect_model_family(c)})
+    items = _load_concepts_meta()
+    return JSONResponse(
+        {
+            "online": online,
+            "can_autostart": can_autostart,
+            "comfy_url": ccfg["base_url"],
+            "models": all_models,
+            "concepts": items,
+        }
+    )
+
+
+@app.get("/api/concepts/{filename}")
+async def get_concept_image(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    fpath = CONCEPTS_DIR / safe_name
+    if not fpath.exists():
+        raise HTTPException(status_code=404, detail="Концепт не найден")
+    return FileResponse(fpath)
+
+
+@app.delete("/api/concepts/{filename}")
+async def delete_concept_image(filename: str) -> JSONResponse:
+    safe_name = Path(filename).name
+    fpath = CONCEPTS_DIR / safe_name
+    if fpath.exists():
+        try:
+            fpath.unlink()
+        except OSError:
+            pass
+    items = [it for it in _load_concepts_meta() if it.get("filename") != safe_name]
+    _save_concepts_meta(items)
+    return JSONResponse({"status": "deleted", "filename": safe_name})
+
+
+@app.post("/api/photo/generate")
+async def generate_photo(req: PhotoGenerateRequest) -> JSONResponse:
+    raw_prompt = (req.prompt or "").strip()
+    if not raw_prompt:
+        raise HTTPException(status_code=400, detail="Опиши идею картинки")
+
+    ccfg = _get_comfy_cfg()
+    comfy_url = ccfg["base_url"]
+
+    ok = await _ensure_comfy_running(comfy_url, ccfg["root_dir"], "photo")
+    if not ok:
+        set_progress("photo", active=False, stage="error", detail="ComfyUI не найден")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Не удалось автоматически запустить ComfyUI из {ccfg['root_dir']}. Запусти его в StabilityMatrix один раз.",
+        )
+
+    models = await _fetch_comfy_models(comfy_url)
+    if not models:
+        set_progress("photo", active=False, stage="error", detail="ComfyUI не отвечает")
+        raise HTTPException(status_code=503, detail="ComfyUI запустился, но ещё не отвечает. Попробуй через 5 секунд.")
+
+    ckpts = [c for c in models["checkpoints"] if _detect_video_family(c) is None]
+    unets = [u for u in models["unets"] if _detect_video_family(u) is None]
+    clips = models["clips"]
+    vaes = models["vaes"]
+
+    if not ckpts and not unets:
+        set_progress("photo", active=False, stage="error", detail="Нет скачанной модели")
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "В ComfyUI пока 0 моделей для фото. Скачай в StabilityMatrix одну из 3 свежих моделей: "
+                "Z-Image-Turbo, FLUX.2 klein или Qwen-Image — и сразу нажимай «Нарисовать»."
+            ),
+        )
+
+    started = time.time()
+    set_progress(
+        "photo",
+        active=True,
+        stage="downloading",
+        detail="Шаг 1/3: Подготовка промпта...",
+        percent=20,
+        started_at=started,
+        est_sec=35,
+        error=None,
+    )
+
+    try:
+        final_prompt = raw_prompt
+        if req.use_llm_translate and re.search(r"[а-яА-ЯёЁ]", raw_prompt):
+            set_progress("photo", detail="Шаг 1/3: Перевожу идею на английский...", percent=30)
+            final_prompt = await _translate_prompt_via_lm(raw_prompt, is_video=False)
+
+        if find_lms_cli():
+            set_progress("photo", detail="Шаг 2/3: Освобождаю 20 ГБ VRAM (выгрузка LLM)...", percent=48)
+            try:
+                await asyncio.to_thread(_run_lms, ["unload", "--all"], 20)
+            except Exception:
+                pass
+
+        sel = req.checkpoint or ""
+        use_unet = None
+        chosen_ckpt = None
+
+        if sel.startswith("unet:") and sel[5:] in unets:
+            use_unet = sel[5:]
+        elif sel.startswith("ckpt:") and sel[5:] in ckpts:
+            chosen_ckpt = sel[5:]
+        else:
+            all_u = [(u, _detect_model_family(u)) for u in unets]
+            all_c = [(c, _detect_model_family(c)) for c in ckpts]
+            for pref in ("z_image", "flux2_klein", "qwen_image", "flux1", "sdxl"):
+                found_u = next((u for u, f in all_u if f == pref), None)
+                if found_u:
+                    use_unet = found_u
+                    break
+                found_c = next((c for c, f in all_c if f == pref), None)
+                if found_c:
+                    chosen_ckpt = found_c
+                    break
+            if not use_unet and not chosen_ckpt:
+                if unets:
+                    use_unet = unets[0]
+                else:
+                    chosen_ckpt = ckpts[0]
+
+        chosen_label = use_unet or chosen_ckpt or ""
+        fam = _detect_model_family(chosen_label)
+        default_steps = 4 if fam == "flux2_klein" else (8 if fam in ("z_image", "qwen_image") else 6)
+        steps = int(req.steps) if req.steps else default_steps
+        seed = int(time.time() * 1000) % 2147483647
+
+        if use_unet:
+            workflow = _build_nextgen_unet_workflow(
+                fam, use_unet, clips, vaes, final_prompt, req.width, req.height, steps, seed
+            )
+        else:
+            workflow = _build_checkpoint_workflow(
+                chosen_ckpt, final_prompt, req.width, req.height, steps, seed
+            )
+
+        set_progress("photo", detail=f"Шаг 3/3: Рисую ({chosen_label}, {steps} шаг.)...", percent=68)
+
+        client_id = str(uuid.uuid4())
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r = await client.post(
+                f"{comfy_url}/prompt",
+                json={"prompt": workflow, "client_id": client_id},
+            )
+            if r.status_code != 200:
+                raise RuntimeError(f"ComfyUI отклонил задачу (HTTP {r.status_code}): {r.text[:180]}")
+            prompt_id = r.json().get("prompt_id")
+            if not prompt_id:
+                raise RuntimeError("ComfyUI не вернул prompt_id")
+
+            out_img_info = None
+            for tick in range(180):
+                await asyncio.sleep(1.0)
+                prog = min(94, 68 + int((tick + 1) * 0.85))
+                set_progress("photo", percent=prog)
+                hr = await client.get(f"{comfy_url}/history/{prompt_id}")
+                if hr.status_code != 200:
+                    continue
+                hdata = hr.json()
+                if prompt_id in hdata:
+                    outputs = hdata[prompt_id].get("outputs", {})
+                    for node_out in outputs.values():
+                        imgs = node_out.get("images", [])
+                        if imgs:
+                            out_img_info = imgs[0]
+                            break
+                    if out_img_info:
+                        break
+
+            if not out_img_info:
+                raise RuntimeError("Таймаут ожидания картинки от ComfyUI (180 сек)")
+
+            set_progress("photo", detail="Сохраняю картинку в галерею...", percent=92)
+            img_resp = await client.get(
+                f"{comfy_url}/view",
+                params={
+                    "filename": out_img_info["filename"],
+                    "subfolder": out_img_info.get("subfolder", ""),
+                    "type": out_img_info.get("type", "output"),
+                },
+                timeout=30.0,
+            )
+            img_resp.raise_for_status()
+            img_bytes = img_resp.content
+            try:
+                await client.post(
+                    f"{comfy_url}/free",
+                    json={"unload_models": False, "free_memory": True},
+                    timeout=5.0,
+                )
+            except Exception:
+                pass
+
+        _ensure_concepts_dir()
+        local_name = f"concept_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+        (CONCEPTS_DIR / local_name).write_bytes(img_bytes)
+
+        entry = {
+            "filename": local_name,
+            "url": f"/api/concepts/{local_name}",
+            "prompt_ru": raw_prompt,
+            "prompt_en": final_prompt,
+            "checkpoint": chosen_label,
+            "family": fam,
+            "width": req.width,
+            "height": req.height,
+            "ts": int(time.time()),
+        }
+        items = _load_concepts_meta()
+        items.insert(0, entry)
+        _save_concepts_meta(items)
+
+        set_progress("photo", active=False, stage="ready", percent=100, detail="Готово!")
+        return JSONResponse(entry)
+    except HTTPException:
+        set_progress("photo", active=False, stage="error", detail="Ошибка генерации")
+        raise
+    except Exception as exc:
+        set_progress("photo", active=False, stage="error", detail=str(exc), error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Ошибка «Синта»: {exc}")
+
+
+# === Вкладка «Видео» (Скелет Синт-Видео + Зеро + локальная галерея) ===
+@app.get("/api/video/status")
+async def video_status() -> JSONResponse:
+    ccfg = _get_comfy_cfg()
+    models = await _fetch_comfy_models(ccfg["base_url"])
+    online = models is not None
+    can_autostart = _find_comfy_launch_cmd(ccfg["root_dir"]) is not None
+    video_models: List[Dict[str, str]] = []
+    if models:
+        for u in models["unets"]:
+            vfam = _detect_video_family(u)
+            if vfam:
+                video_models.append({"id": f"unet:{u}", "name": u, "family": vfam})
+        for c in models["checkpoints"]:
+            vfam = _detect_video_family(c)
+            if vfam:
+                video_models.append({"id": f"ckpt:{c}", "name": c, "family": vfam})
+    items = _load_videos_meta()
+    return JSONResponse(
+        {
+            "online": online,
+            "can_autostart": can_autostart,
+            "comfy_url": ccfg["base_url"],
+            "models": video_models,
+            "videos": items,
+        }
+    )
+
+
+@app.get("/api/videos/{filename}")
+async def get_video_file(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    fpath = VIDEOS_DIR / safe_name
+    if not fpath.exists():
+        raise HTTPException(status_code=404, detail="Ролик не найден")
+    return FileResponse(fpath)
+
+
+@app.delete("/api/videos/{filename}")
+async def delete_video_file(filename: str) -> JSONResponse:
+    safe_name = Path(filename).name
+    fpath = VIDEOS_DIR / safe_name
+    if fpath.exists():
+        try:
+            fpath.unlink()
+        except OSError:
+            pass
+    items = [it for it in _load_videos_meta() if it.get("filename") != safe_name]
+    _save_videos_meta(items)
+    return JSONResponse({"status": "deleted", "filename": safe_name})
+
+
+@app.post("/api/video/generate")
+async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
+    raw_prompt = (req.prompt or "").strip()
+    if not raw_prompt:
+        raise HTTPException(status_code=400, detail="Опиши сцену для видео")
+
+    ccfg = _get_comfy_cfg()
+    comfy_url = ccfg["base_url"]
+
+    ok = await _ensure_comfy_running(comfy_url, ccfg["root_dir"], "video")
+    if not ok:
+        set_progress("video", active=False, stage="error", detail="ComfyUI не найден")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Не удалось автоматически запустить ComfyUI из {ccfg['root_dir']}. Запусти его в StabilityMatrix один раз.",
+        )
+
+    models = await _fetch_comfy_models(comfy_url)
+    if not models:
+        set_progress("video", active=False, stage="error", detail="ComfyUI не отвечает")
+        raise HTTPException(status_code=503, detail="ComfyUI запустился, но ещё не отвечает. Попробуй через 5 секунд.")
+
+    v_unets = [(u, _detect_video_family(u)) for u in models["unets"] if _detect_video_family(u)]
+    v_ckpts = [(c, _detect_video_family(c)) for c in models["checkpoints"] if _detect_video_family(c)]
+
+    if not v_unets and not v_ckpts:
+        set_progress("video", active=False, stage="error", detail="Нет видео-модели")
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "В ComfyUI пока 0 видео-моделей. Скачай в StabilityMatrix быструю модель под 20 ГБ VRAM "
+                "(например, Wan 2.1 T2V 1.3B / 14B fp8 или LTX-Video) — и сразу жми «Сгенерировать видео»."
+            ),
+        )
+
+    started = time.time()
+    set_progress(
+        "video",
+        active=True,
+        stage="downloading",
+        detail="Шаг 1/3: Подготовка видео-промпта...",
+        percent=15,
+        started_at=started,
+        est_sec=75,
+        error=None,
+    )
+
+    try:
+        final_prompt = raw_prompt
+        if req.use_llm_translate and re.search(r"[а-яА-ЯёЁ]", raw_prompt):
+            set_progress("video", detail="Шаг 1/3: Перевожу сцену на английский...", percent=24)
+            final_prompt = await _translate_prompt_via_lm(raw_prompt, is_video=True)
+
+        # Модуль «Зеро»: освобождаем 20 ГБ VRAM
+        if find_lms_cli():
+            set_progress("video", detail="Шаг 2/3: Освобождаю 20 ГБ VRAM (выгрузка LLM)...", percent=36)
+            try:
+                await asyncio.to_thread(_run_lms, ["unload", "--all"], 20)
+            except Exception:
+                pass
+
+        sel = req.model or ""
+        chosen_name = None
+        chosen_fam = None
+        is_ckpt = False
+
+        if sel.startswith("unet:"):
+            target = sel[5:]
+            match = next(((u, f) for u, f in v_unets if u == target), None)
+            if match:
+                chosen_name, chosen_fam = match
+        elif sel.startswith("ckpt:"):
+            target = sel[5:]
+            match = next(((c, f) for c, f in v_ckpts if c == target), None)
+            if match:
+                chosen_name, chosen_fam = match
+                is_ckpt = True
+
+        if not chosen_name:
+            for pref in ("wan", "ltxv", "hunyuan", "other_video"):
+                match_u = next(((u, f) for u, f in v_unets if f == pref), None)
+                if match_u:
+                    chosen_name, chosen_fam = match_u
+                    break
+                match_c = next(((c, f) for c, f in v_ckpts if f == pref), None)
+                if match_c:
+                    chosen_name, chosen_fam = match_c
+                    is_ckpt = True
+                    break
+
+        avail_nodes = await _fetch_available_video_nodes(comfy_url)
+        default_steps = 20 if chosen_fam == "wan" else 16
+        steps = int(req.steps) if req.steps else default_steps
+        seed = int(time.time() * 1000) % 2147483647
+
+        workflow = _build_video_workflow(
+            chosen_fam or "wan",
+            chosen_name or "",
+            is_ckpt,
+            models["clips"],
+            models["vaes"],
+            avail_nodes,
+            final_prompt,
+            req.width,
+            req.height,
+            req.frames,
+            req.fps,
+            steps,
+            seed,
+        )
+
+        set_progress("video", detail=f"Шаг 3/3: Рендер видео ({chosen_name}, {req.frames} кадр.)...", percent=48)
+
+        client_id = str(uuid.uuid4())
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r = await client.post(
+                f"{comfy_url}/prompt",
+                json={"prompt": workflow, "client_id": client_id},
+            )
+            if r.status_code != 200:
+                raise RuntimeError(f"ComfyUI отклонил видео-задачу (HTTP {r.status_code}): {r.text[:200]}")
+            prompt_id = r.json().get("prompt_id")
+            if not prompt_id:
+                raise RuntimeError("ComfyUI не вернул prompt_id")
+
+            out_media = None
+            for tick in range(360):
+                await asyncio.sleep(1.0)
+                prog = min(94, 48 + int((tick + 1) * 0.25))
+                set_progress("video", percent=prog)
+                hr = await client.get(f"{comfy_url}/history/{prompt_id}")
+                if hr.status_code != 200:
+                    continue
+                hdata = hr.json()
+                if prompt_id in hdata:
+                    outputs = hdata[prompt_id].get("outputs", {})
+                    for node_out in outputs.values():
+                        for key in ("gifs", "videos", "images"):
+                            arr = node_out.get(key, [])
+                            if arr:
+                                out_media = arr[0]
+                                break
+                        if out_media:
+                            break
+                    if out_media:
+                        break
+
+            if not out_media:
+                raise RuntimeError("Таймаут ожидания видео от ComfyUI (360 сек)")
+
+            set_progress("video", detail="Сохраняю ролик в галерею...", percent=95)
+            media_resp = await client.get(
+                f"{comfy_url}/view",
+                params={
+                    "filename": out_media["filename"],
+                    "subfolder": out_media.get("subfolder", ""),
+                    "type": out_media.get("type", "output"),
+                },
+                timeout=60.0,
+            )
+            media_resp.raise_for_status()
+            media_bytes = media_resp.content
+            try:
+                await client.post(
+                    f"{comfy_url}/free",
+                    json={"unload_models": False, "free_memory": True},
+                    timeout=5.0,
+                )
+            except Exception:
+                pass
+
+        _ensure_videos_dir()
+        ext = Path(out_media["filename"]).suffix.lower() or ".webp"
+        local_name = f"video_{int(time.time())}_{uuid.uuid4().hex[:6]}{ext}"
+        (VIDEOS_DIR / local_name).write_bytes(media_bytes)
+
+        entry = {
+            "filename": local_name,
+            "url": f"/api/videos/{local_name}",
+            "ext": ext,
+            "prompt_ru": raw_prompt,
+            "prompt_en": final_prompt,
+            "model": chosen_name,
+            "family": chosen_fam,
+            "width": req.width,
+            "height": req.height,
+            "frames": req.frames,
+            "fps": req.fps,
+            "ts": int(time.time()),
+        }
+        items = _load_videos_meta()
+        items.insert(0, entry)
+        _save_videos_meta(items)
+
+        set_progress("video", active=False, stage="ready", percent=100, detail="Ролик готов!")
+        return JSONResponse(entry)
+    except HTTPException:
+        set_progress("video", active=False, stage="error", detail="Ошибка генерации видео")
+        raise
+    except Exception as exc:
+        set_progress("video", active=False, stage="error", detail=str(exc), error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Ошибка «Синт-Видео»: {exc}")
+
+
+def _background_warmup() -> None:
+    """Тихий фоновый прогрев всех модулей, пока пользователь осматривается в интерфейсе."""
+    time.sleep(0.8)
+    try:
+        get_whisper_model()
+    except Exception as exc:
+        print(f"[Super-13] Warmup Whisper skipped: {exc}")
+
+    try:
+        get_tts_model()
+        print("[Super-13] Warmup Silero TTS ready")
+    except Exception as exc:
+        print(f"[Super-13] Warmup Silero skipped: {exc}")
+
+    try:
+        cfg = load_config()
+        lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+        if find_lms_cli():
+            with httpx.Client(timeout=2.0) as client:
+                r = client.get(f"{lm_url}/models")
+                if r.status_code == 200:
+                    loaded = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
+                    need_gemma = (len(loaded) == 0) or ("gemma" not in loaded[0].lower())
+                    if need_gemma:
+                        gemma_key = pick_local_model_to_load("local-model", "gemma")
+                        if gemma_key and "gemma" in gemma_key.lower():
+                            print(f"[Super-13] Warmup: switching LM Studio to fast Gemma ({gemma_key})...")
+                            if loaded:
+                                _run_lms(["unload", "--all"], 25)
+                            _run_lms(["load", gemma_key, "--yes"], 120)
+                            print("[Super-13] Warmup Gemma ready")
+    except Exception as exc:
+        print(f"[Super-13] Warmup LM Studio skipped: {exc}")
+
+
+@app.on_event("startup")
+async def on_startup_warmup():
+    threading.Thread(target=_background_warmup, daemon=True).start()
+
+
+static_dir = BASE_DIR / "static"
+static_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(static_dir / "index.html")
+
+
+def _open_app_window(host: str, port: int) -> None:
+    url = f"http://{host}:{port}"
+    for _ in range(40):
+        try:
+            with socket.create_connection((host, port), timeout=0.25):
+                break
+        except OSError:
+            time.sleep(0.25)
+
+    browser_candidates = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for exe in browser_candidates:
+        if os.path.exists(exe):
+            try:
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1280,840"])
+                return
+            except Exception:
+                pass
+    webbrowser.open(url)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    cfg = load_config()
+    ensure_storage(cfg)
+    host = cfg.get("host", "127.0.0.1")
+    port = int(cfg.get("port", 8013))
+    threading.Thread(target=_open_app_window, args=(host, port), daemon=True).start()
+    uvicorn.run(
+        "server:app",
+        host=host,
+        port=port,
+        reload=False,
+    )
