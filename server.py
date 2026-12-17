@@ -1,4 +1,5 @@
 import asyncio
+import atexit
 import html
 import io
 import json
@@ -29,7 +30,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.8.0-VIDEO-MIC"
+APP_VERSION = "1.8.3-VERSIONED"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -114,6 +115,9 @@ def load_config() -> Dict[str, Any]:
         raise RuntimeError(f"Файл конфигурации не найден: {CONFIG_PATH}")
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+_history_lock = threading.Lock()
 
 
 def ensure_storage(cfg: Dict[str, Any]) -> Path:
@@ -301,12 +305,35 @@ async def core_middleware(request, call_next):
     return response
 
 
+def _terminate_comfy_proc() -> None:
+    global _comfy_proc
+    proc = globals().get("_comfy_proc")
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        _comfy_proc = None
+
+
+atexit.register(_terminate_comfy_proc)
+
+
+def _do_shutdown() -> None:
+    _terminate_comfy_proc()
+    os._exit(0)
+
+
 @app.post("/api/shutdown")
 async def shutdown_server():
     global _shutdown_timer
     if _shutdown_timer is not None:
         _shutdown_timer.cancel()
-    _shutdown_timer = threading.Timer(3.0, lambda: os._exit(0))
+    _shutdown_timer = threading.Timer(3.0, _do_shutdown)
     _shutdown_timer.start()
     return {"status": "shutting_down"}
 
@@ -873,12 +900,13 @@ async def get_session(session_id: str) -> JSONResponse:
 async def delete_session(session_id: str) -> JSONResponse:
     cfg = load_config()
     hist_path = ensure_storage(cfg)
-    data = load_history(hist_path)
-    before = len(data.get("sessions", []))
-    data["sessions"] = [s for s in data.get("sessions", []) if s.get("id") != session_id]
-    if len(data["sessions"]) == before:
-        raise HTTPException(status_code=404, detail="Сессия не найдена")
-    save_history(hist_path, data)
+    with _history_lock:
+        data = load_history(hist_path)
+        before = len(data.get("sessions", []))
+        data["sessions"] = [s for s in data.get("sessions", []) if s.get("id") != session_id]
+        if len(data["sessions"]) == before:
+            raise HTTPException(status_code=404, detail="Сессия не найдена")
+        save_history(hist_path, data)
     return JSONResponse({"status": "deleted", "id": session_id})
 
 
@@ -891,32 +919,33 @@ def upsert_message(
     assistant_text: str,
     has_image: bool = False,
 ) -> None:
-    data = load_history(hist_path)
-    sessions = data.setdefault("sessions", [])
-    target = next((s for s in sessions if s.get("id") == session_id), None)
-    now = int(time.time())
-    if target is None:
-        clean_title = (user_text.strip() or "Разбор изображения")[:48]
-        target = {
-            "id": session_id,
-            "title": clean_title,
-            "role": role_key,
-            "mode": mode,
-            "created_at": now,
-            "updated_at": now,
-            "messages": [],
-        }
-        sessions.append(target)
+    with _history_lock:
+        data = load_history(hist_path)
+        sessions = data.setdefault("sessions", [])
+        target = next((s for s in sessions if s.get("id") == session_id), None)
+        now = int(time.time())
+        if target is None:
+            clean_title = (user_text.strip() or "Разбор изображения")[:48]
+            target = {
+                "id": session_id,
+                "title": clean_title,
+                "role": role_key,
+                "mode": mode,
+                "created_at": now,
+                "updated_at": now,
+                "messages": [],
+            }
+            sessions.append(target)
 
-    target["role"] = role_key
-    target["updated_at"] = now
-    target["messages"].append(
-        {"sender": "user", "text": user_text, "has_image": has_image, "ts": now}
-    )
-    target["messages"].append(
-        {"sender": "assistant", "role": role_key, "text": assistant_text, "ts": now}
-    )
-    save_history(hist_path, data)
+        target["role"] = role_key
+        target["updated_at"] = now
+        target["messages"].append(
+            {"sender": "user", "text": user_text, "has_image": has_image, "ts": now}
+        )
+        target["messages"].append(
+            {"sender": "assistant", "role": role_key, "text": assistant_text, "ts": now}
+        )
+        save_history(hist_path, data)
 
 
 @app.post("/api/chat/stream")
@@ -1168,7 +1197,25 @@ def _get_comfy_cfg() -> Dict[str, str]:
     return {
         "base_url": c.get("base_url", "http://127.0.0.1:8188").rstrip("/"),
         "root_dir": c.get("root_dir", r"G:\AI\StabilityMatrix"),
+        "weight_dtype": c.get("weight_dtype", "fp8_e4m3fn"),
     }
+
+
+async def _unload_llm_and_wait_vram() -> None:
+    if not find_lms_cli():
+        return
+    cfg = load_config()
+    lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+    try:
+        await asyncio.to_thread(_run_lms, ["unload", "--all"], 20)
+    except Exception:
+        return
+    for _ in range(15):
+        loaded = await get_loaded_models(lm_url)
+        if loaded is None or len(loaded) == 0:
+            break
+        await asyncio.sleep(0.4)
+    await asyncio.sleep(1.0)
 
 
 def _find_comfy_launch_cmd(root_dir: str) -> Optional[Dict[str, Any]]:
@@ -1482,8 +1529,8 @@ def _build_nextgen_unet_workflow(
     height: int,
     steps: int,
     seed: int,
+    weight_dtype: str = "fp8_e4m3fn",
 ) -> Dict[str, Any]:
-    weight_dtype = "fp8_e4m3fn"
 
     if family == "z_image":
         clip_name = _pick_first_matching(clips, ["qwen_3_4b", "qwen3_4b", "qwen_3", "qwen"])
@@ -1616,6 +1663,7 @@ def _build_video_workflow(
     fps: int,
     steps: int,
     seed: int,
+    weight_dtype: str = "fp8_e4m3fn",
 ) -> Dict[str, Any]:
     w = max(256, min(1280, int(width) // 32 * 32))
     h = max(256, min(1280, int(height) // 32 * 32))
@@ -1656,7 +1704,7 @@ def _build_video_workflow(
         if not vae_name:
             raise HTTPException(status_code=400, detail=f"Для {model_name} не найден VAE в ComfyUI.")
         return {
-            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model_name, "weight_dtype": "fp8_e4m3fn"}},
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model_name, "weight_dtype": weight_dtype}},
             "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": "ltxv"}},
             "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
             "4": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["2", 0]}},
@@ -1694,7 +1742,7 @@ def _build_video_workflow(
         )
     clip_type = "wan" if family == "wan" else "hunyuan_video"
     return {
-        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model_name, "weight_dtype": "fp8_e4m3fn"}},
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model_name, "weight_dtype": weight_dtype}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": clip_type}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": positive_prompt, "clip": ["2", 0]}},
@@ -1828,11 +1876,8 @@ async def generate_photo(req: PhotoGenerateRequest) -> JSONResponse:
             final_prompt = await _translate_prompt_via_lm(raw_prompt, is_video=False)
 
         if find_lms_cli():
-            set_progress("photo", detail="Шаг 2/3: Освобождаю 20 ГБ VRAM (выгрузка LLM)...", percent=48)
-            try:
-                await asyncio.to_thread(_run_lms, ["unload", "--all"], 20)
-            except Exception:
-                pass
+            set_progress("photo", detail="Шаг 2/3: Освобождаю 20 ГБ VRAM и жду сброс памяти...", percent=48)
+            await _unload_llm_and_wait_vram()
 
         sel = req.checkpoint or ""
         use_unet = None
@@ -1868,7 +1913,8 @@ async def generate_photo(req: PhotoGenerateRequest) -> JSONResponse:
 
         if use_unet:
             workflow = _build_nextgen_unet_workflow(
-                fam, use_unet, clips, vaes, final_prompt, req.width, req.height, steps, seed
+                fam, use_unet, clips, vaes, final_prompt, req.width, req.height, steps, seed,
+                weight_dtype=ccfg["weight_dtype"],
             )
         else:
             workflow = _build_checkpoint_workflow(
@@ -2066,13 +2112,10 @@ async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
             set_progress("video", detail="Шаг 1/3: Перевожу сцену на английский...", percent=24)
             final_prompt = await _translate_prompt_via_lm(raw_prompt, is_video=True)
 
-        # Модуль «Зеро»: освобождаем 20 ГБ VRAM
+        # Модуль «Зеро»: освобождаем 20 ГБ VRAM и ждём фактический сброс
         if find_lms_cli():
-            set_progress("video", detail="Шаг 2/3: Освобождаю 20 ГБ VRAM (выгрузка LLM)...", percent=36)
-            try:
-                await asyncio.to_thread(_run_lms, ["unload", "--all"], 20)
-            except Exception:
-                pass
+            set_progress("video", detail="Шаг 2/3: Освобождаю 20 ГБ VRAM и жду сброс памяти...", percent=36)
+            await _unload_llm_and_wait_vram()
 
         sel = req.model or ""
         chosen_name = None
@@ -2122,6 +2165,7 @@ async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
             req.fps,
             steps,
             seed,
+            weight_dtype=ccfg["weight_dtype"],
         )
 
         set_progress("video", detail=f"Шаг 3/3: Рендер видео ({chosen_name}, {req.frames} кадр.)...", percent=48)
@@ -2218,8 +2262,13 @@ async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
 
 
 def _background_warmup() -> None:
-    """Тихий фоновый прогрев всех модулей, пока пользователь осматривается в интерфейсе."""
+    """Тихий фоновый прогрев всех модулей + авто-бэкап/синхрон, пока пользователь осматривается."""
     time.sleep(0.8)
+    try:
+        from auto_sync import run_auto_sync
+        threading.Thread(target=run_auto_sync, args=(BASE_DIR,), daemon=True).start()
+    except Exception as exc:
+        print(f"[Super-13] Auto-sync skipped: {exc}")
     try:
         get_whisper_model()
     except Exception as exc:

@@ -1,0 +1,163 @@
+"""Автономная система памяти и бэкапов «Сверх-13» (Чёрный Ящик + Версионирование + GitHub).
+
+Запускается тихо в фоне при каждом старте пульта:
+1. Читает актуальную APP_VERSION прямо из server.py.
+2. Собирает единый снимок кода и базы знаний SUPER13_SNAPSHOT.txt с номером версии в шапке.
+3. Если в коде или docs/ есть изменения — кладёт локальный бэкап в backups/v{VERSION}_{DATE}/ (хранит последние 20).
+4. Если настроен Git — тихо коммитит с номером версии и пушит на GitHub (при офлайне не падает).
+"""
+
+import datetime
+import hashlib
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import List
+
+SNAPSHOT_FILES: List[str] = [
+    "docs/ROADMAP.md",
+    "docs/CHRONICLE.md",
+    "docs/LESSONS.md",
+    "config.json",
+    "requirements.txt",
+    "START_SUPER13.bat",
+    "server.py",
+    "auto_sync.py",
+    "static/index.html",
+    "static/app.js",
+    "static/style.css",
+    "static/theme.css",
+]
+
+MAX_LOCAL_BACKUPS = 20
+VERSION_RE = re.compile(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+
+
+def _read_app_version(base_dir: Path) -> str:
+    srv = base_dir / "server.py"
+    if srv.exists():
+        text = srv.read_text(encoding="utf-8", errors="replace")
+        m = VERSION_RE.search(text)
+        if m:
+            ver = m.group(1).strip()
+            return ver if ver.lower().startswith("v") else f"v{ver}"
+    return "v0.0.0"
+
+
+def _safe_dir_token(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "v0"
+
+
+def _compute_state_hash(base_dir: Path) -> str:
+    h = hashlib.sha256()
+    for rel in SNAPSHOT_FILES:
+        p = base_dir / rel
+        if p.exists() and p.is_file():
+            h.update(rel.encode("utf-8"))
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
+def _build_snapshot(base_dir: Path, version: str) -> None:
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    parts = [f"# SUPER-13 FULL SNAPSHOT | {version} | {now_str}"]
+    for rel in SNAPSHOT_FILES:
+        p = base_dir / rel
+        if p.exists() and p.is_file():
+            text = p.read_text(encoding="utf-8", errors="replace")
+            parts.append(f"\n===== FILE: {rel} =====\n{text}")
+    (base_dir / "SUPER13_SNAPSHOT.txt").write_text("\n".join(parts), encoding="utf-8")
+
+
+def _make_local_backup(base_dir: Path, version: str) -> Path:
+    backups_root = base_dir / "backups"
+    backups_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    safe_ver = _safe_dir_token(version)
+    dst_dir = backups_root / f"{safe_ver}_{stamp}"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+
+    for rel in SNAPSHOT_FILES:
+        src = base_dir / rel
+        if src.exists() and src.is_file():
+            target = dst_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+
+    hist = base_dir / "data" / "history.json"
+    if hist.exists() and hist.stat().st_size < 10 * 1024 * 1024:
+        target = dst_dir / "data" / "history.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(hist, target)
+
+    backup_dirs = sorted(
+        [d for d in backups_root.iterdir() if d.is_dir() and not d.name.startswith(".")],
+        key=lambda d: d.stat().st_mtime,
+    )
+    while len(backup_dirs) > MAX_LOCAL_BACKUPS:
+        old = backup_dirs.pop(0)
+        shutil.rmtree(old, ignore_errors=True)
+
+    return dst_dir
+
+
+def _run_git(base_dir: Path, args: List[str], timeout: int = 15) -> subprocess.CompletedProcess:
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(base_dir),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="ignore",
+        timeout=timeout,
+        creationflags=creationflags,
+    )
+
+
+def _sync_github(base_dir: Path, version: str) -> str:
+    if not (base_dir / ".git").exists() or not shutil.which("git"):
+        return "git_not_configured"
+    try:
+        st = _run_git(base_dir, ["status", "--porcelain"], timeout=10)
+        if st.returncode != 0:
+            return "git_status_error"
+        if not st.stdout.strip():
+            return "git_up_to_date"
+
+        _run_git(base_dir, ["add", "."], timeout=10)
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        commit = _run_git(base_dir, ["commit", "-m", f"Super-13 {version} ({stamp})"], timeout=15)
+        if commit.returncode != 0:
+            return "git_commit_skipped"
+
+        push = _run_git(base_dir, ["push"], timeout=20)
+        return "git_pushed" if push.returncode == 0 else "git_push_offline"
+    except Exception:
+        return "git_error"
+
+
+def run_auto_sync(base_dir: Path) -> None:
+    try:
+        version = _read_app_version(base_dir)
+        state_file = base_dir / "backups" / ".last_sync_hash"
+        current_hash = _compute_state_hash(base_dir)
+        last_hash = state_file.read_text(encoding="utf-8").strip() if state_file.exists() else ""
+
+        snapshot_path = base_dir / "SUPER13_SNAPSHOT.txt"
+        changed = (current_hash != last_hash)
+
+        if changed or not snapshot_path.exists():
+            _build_snapshot(base_dir, version)
+
+        if changed:
+            bdir = _make_local_backup(base_dir, version)
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(current_hash, encoding="utf-8")
+            print(f"[Super-13] Auto-backup saved: {bdir.name}")
+
+        git_res = _sync_github(base_dir, version)
+        print(f"[Super-13] Auto-sync ({version}): {git_res}")
+    except Exception as exc:
+        print(f"[Super-13] Auto-sync warning: {exc}")

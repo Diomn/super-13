@@ -2,7 +2,10 @@
   "platform": "Сверх-13",
   "version": "1.4.0-NEON",
   "callsign": "Борт",
-  "alt_callsigns": ["Тринадцатый", "13-й"],
+  "alt_callsigns": [
+    "Тринадцатый",
+    "13-й"
+  ],
   "host": "127.0.0.1",
   "port": 8013,
   "lm_studio": {
@@ -16,7 +19,8 @@
   },
   "comfyui": {
     "base_url": "http://127.0.0.1:8188",
-    "root_dir": "G:\\AI\\StabilityMatrix"
+    "root_dir": "G:\\AI\\StabilityMatrix",
+    "weight_dtype": "fp8_e4m3fn"
   },
   "paths": {
     "studio_dir": "G:\\AI\\VideoStudio",

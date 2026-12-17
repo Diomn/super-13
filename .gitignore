@@ -17,6 +17,7 @@ output/
 gallery/
 logs/
 *.log
+SUPER13_SNAPSHOT.txt
 
 # === Веса моделей и кэши нейросетей (строго вне Git) ===
 models/
