@@ -1585,7 +1585,44 @@ async function togglePromptDictation(textareaId, btnId, statusId) {
   }
 }
 
+function mountHandsFreeIndicator() {
+  const form = el("chatForm");
+  if (!form || el("handsFreeLivePill")) return;
+  const pill = document.createElement("div");
+  pill.id = "handsFreeLivePill";
+  pill.className = "hf-live-pill hidden";
+  pill.innerHTML = `
+    <span class="hf-live-dot"></span>
+    <span id="handsFreeLiveText" class="hf-live-text">СВОБОДНЫЕ РУКИ: СЛУШАЮ ПОЗЫВНОЙ («Борт» / «Тринадцатый» / «Джарвис»)</span>
+  `;
+  form.insertBefore(pill, form.firstChild);
+}
+
+function setHandsFreeVisual(active, statusText = null, triggered = false) {
+  mountHandsFreeIndicator();
+  const pill = el("handsFreeLivePill");
+  const txt = el("handsFreeLiveText");
+  const comp = document.querySelector("#chatForm .composer");
+  if (!pill || !comp) return;
+
+  if (!active) {
+    pill.classList.add("hidden");
+    pill.classList.remove("triggered");
+    comp.classList.remove("hands-free-listening", "hands-free-triggered");
+    return;
+  }
+
+  pill.classList.remove("hidden");
+  comp.classList.add("hands-free-listening");
+  pill.classList.toggle("triggered", Boolean(triggered));
+  comp.classList.toggle("hands-free-triggered", Boolean(triggered));
+  if (txt) {
+    txt.textContent = statusText || "СВОБОДНЫЕ РУКИ: СЛУШАЮ ПОЗЫВНОЙ («Борт» / «Тринадцатый» / «Джарвис»)";
+  }
+}
+
 function mountVoiceLiveBar() {
+  mountHandsFreeIndicator();
   const form = el("chatForm");
   if (!form || el("voiceLiveBar")) return;
 
@@ -2151,7 +2188,7 @@ async function loadSession(id) {
   const feed = el("chatFeed");
   feed.innerHTML = "";
   const msgs = session.messages || [];
-  msgs.forEach((m) => appendMessage(m.sender, m.text, m.role));
+  msgs.forEach((m) => appendMessage(m.sender, m.text, m.role, { ts: m.ts }));
   updateCoreVisibility(msgs.length > 0);
   refreshHistory();
 }
@@ -2169,7 +2206,12 @@ function getRoleName(roleId) {
   return found ? found.name : state.config?.callsign || "Борт";
 }
 
-function appendMessage(sender, text, roleId = state.activeRole) {
+function formatMsgTime(tsSec) {
+  const d = tsSec ? new Date(tsSec * 1000) : new Date();
+  return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+function appendMessage(sender, text, roleId = state.activeRole, metaInfo = {}) {
   updateCoreVisibility(true);
   const feed = el("chatFeed");
 
@@ -2201,7 +2243,30 @@ function appendMessage(sender, text, roleId = state.activeRole) {
     meta.append(nameSpan, playBtn);
     div.appendChild(meta);
   }
+
   div.appendChild(body);
+
+  const footer = document.createElement("div");
+  footer.className = "msg-footer";
+
+  if (sender === "assistant") {
+    const latSpan = document.createElement("span");
+    latSpan.className = "msg-latency hidden";
+    if (metaInfo.latencyText) {
+      latSpan.textContent = metaInfo.latencyText;
+      latSpan.classList.remove("hidden");
+    }
+    footer.appendChild(latSpan);
+    body._latencyEl = latSpan;
+  }
+
+  const timeSpan = document.createElement("span");
+  timeSpan.className = "msg-time";
+  timeSpan.textContent = formatMsgTime(metaInfo.ts);
+  footer.appendChild(timeSpan);
+  body._timeEl = timeSpan;
+
+  div.appendChild(footer);
   feed.appendChild(div);
   feed.scrollTop = feed.scrollHeight;
   return body;
@@ -2215,6 +2280,8 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
   el("runInspectBtn").disabled = true;
 
   const replyRole = state.activeRole;
+  const reqStartMs = performance.now();
+  let firstTokenSec = null;
   let ttsBuf = "";
   let inCodeBlock = false;
 
@@ -2277,6 +2344,13 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
           if (targetEl && !acc) targetEl.textContent = evt.text;
           el("chatFeed").scrollTop = el("chatFeed").scrollHeight;
         } else if (evt.type === "delta") {
+          if (firstTokenSec === null) {
+            firstTokenSec = (performance.now() - reqStartMs) / 1000;
+            if (targetEl && targetEl._latencyEl) {
+              targetEl._latencyEl.textContent = `⚡ ${firstTokenSec.toFixed(1)} сек...`;
+              targetEl._latencyEl.classList.remove("hidden");
+            }
+          }
           acc += evt.content;
           if (targetEl) targetEl.textContent = acc;
           el("chatFeed").scrollTop = el("chatFeed").scrollHeight;
@@ -2296,6 +2370,18 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
       }
     }
 
+    if (targetEl && targetEl._latencyEl && acc) {
+      const totalSec = (performance.now() - reqStartMs) / 1000;
+      const firstVal = firstTokenSec !== null ? firstTokenSec : totalSec;
+      targetEl._latencyEl.textContent =
+        totalSec - firstVal >= 0.4
+          ? `⚡ ${firstVal.toFixed(1)}с / ${totalSec.toFixed(1)}с`
+          : `⚡ ${totalSec.toFixed(1)} сек`;
+      targetEl._latencyEl.classList.remove("hidden");
+    }
+    if (targetEl && targetEl._timeEl) {
+      targetEl._timeEl.textContent = formatMsgTime();
+    }
     if (mode === "chat" && state.ttsEnabled && !inCodeBlock && ttsBuf.trim()) {
       enqueueTts(ttsBuf.trim());
     }
@@ -3393,14 +3479,17 @@ function toggleHandsFreeMode() {
   if (state.handsFreeEnabled) {
     playWakeChime("wake");
     startHandsFreeListener();
+    setHandsFreeVisual(true);
     setComposerHint("СВОБОДНЫЕ РУКИ: ВКЛ // СКАЖИ «БОРТ, ...», «ТРИНАДЦАТЫЙ, ...» ИЛИ «ДЖАРВИС, ...»");
   } else {
     stopHandsFreeListener(true);
+    setHandsFreeVisual(false);
     setComposerHint(defaultIdleHint());
   }
 }
 
 function stopHandsFreeListener(clearTimer = true) {
+  setHandsFreeVisual(false);
   if (clearTimer && state.handsFreeRestartTimer) {
     clearTimeout(state.handsFreeRestartTimer);
     state.handsFreeRestartTimer = null;
@@ -3424,7 +3513,21 @@ function handleHandsFreeTranscript(rawText, isFinal) {
     stopTtsPlayback();
     playWakeChime("stop");
     state.handsFreeLastTriggerTs = Date.now();
+    setHandsFreeVisual(true, "BARGE-IN // ОЗВУЧКА ОСТАНОВЛЕНА", true);
+    setTimeout(() => { if (state.handsFreeEnabled) setHandsFreeVisual(true); }, 1800);
     setComposerHint("СВОБОДНЫЕ РУКИ // ОЗВУЧКА ОСТАНОВЛЕНА (BARGE-IN)");
+    return;
+  }
+
+  // Живая визуальная реакция при обнаружении позывного ещё до конца фразы
+  const wakeMatch = text.match(WAKE_WORD_RE);
+  if (!isFinal && wakeMatch && !state.isStreaming && !state.ttsPlaying && !state.isRecording) {
+    const liveTail = (wakeMatch[2] || "").trim();
+    setHandsFreeVisual(
+      true,
+      liveTail ? `СЛЫШУ: «${liveTail.slice(0, 64)}»...` : "ПОЗЫВНОЙ ПРИНЯТ — ГОВОРИ...",
+      true
+    );
     return;
   }
 
@@ -3433,19 +3536,20 @@ function handleHandsFreeTranscript(rawText, isFinal) {
     return;
   }
 
-  const m = text.match(WAKE_WORD_RE);
-  if (!m) return;
+  if (!wakeMatch) return;
 
   const now = Date.now();
   if (now - state.handsFreeLastTriggerTs < 1500) return;
 
-  const afterWake = normalizeVoiceTerms((m[2] || "").trim());
+  const afterWake = normalizeVoiceTerms((wakeMatch[2] || "").trim());
   const commandText = afterWake || "На связи?";
 
   state.handsFreeLastTriggerTs = now;
   state.handsFreeLastPhrase = commandText;
 
   playWakeChime("wake");
+  setHandsFreeVisual(true, `ПРИНЯТО: «${commandText.slice(0, 64)}»`, true);
+  setTimeout(() => { if (state.handsFreeEnabled) setHandsFreeVisual(true); }, 2600);
   setComposerHint(`СВОБОДНЫЕ РУКИ // ПРИНЯТО: ${commandText.slice(0, 68)}`);
 
   el("chatInput").value = commandText;
@@ -3494,6 +3598,7 @@ function startHandsFreeListener() {
 
     state.handsFreeRec = rec;
     rec.start();
+    setHandsFreeVisual(true);
   } catch {
     state.handsFreeRec = null;
   }
@@ -3501,6 +3606,7 @@ function startHandsFreeListener() {
 
 init();
 window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));
+
 
 
 

@@ -32,7 +32,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.11.0-VISION-VOICE"
+APP_VERSION = "1.12.0-TURBO-UX"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -996,12 +996,13 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
     if _hands.enabled and req.mode == "chat":
         system_prompt += (
             " У тебя включён безопасный контур «Руки» (управление ПК с обязательным подтверждением пользователя). "
-            "Если пользователь прямо просит открыть папку/файл, кликнуть/ввести текст в окно или выполнить "
+            "КРИТИЧЕСКОЕ ПРАВИЛО: никогда не имитируй запуск программ или открытие папок одними словами («Секунду, запускаю...», «Открываю...») без тега [[HANDS: ...]] — без этого тега на ПК ничего не выполнится! "
+            "Если пользователь просит открыть программу, папку/файл, кликнуть/ввести текст в окно или выполнить "
             "безопасную команду (телеграм, браузер, chrome, edge, блокнот, notepad, calc, explorer, code, git status/log, lms status/ps/ls, ipconfig, tasklist), "
-            "коротко объясни, что предлагаешь сделать, и в самом конце ответа добавь ровно один тег в формате: "
-            '[[HANDS: {"action": "open_path", "path": "ПУТЬ", "reason": "Зачем"}]] '
-            'или [[HANDS: {"action": "run_command", "command": "КОМАНДА", "reason": "Зачем"}]] '
-            'или [[HANDS: {"action": "window_input", "window_title": "ОКНО", "x": 500, "y": 300, "click_type": "left", "text": "ТЕКСТ", "key": "enter", "reason": "Зачем"}]]. '
+            "напиши 1 короткую фразу и в самом конце ответа ОБЯЗАТЕЛЬНО добавь ровно один тег в формате: "
+            '[[HANDS: {"action": "run_command", "command": "телеграм", "reason": "Запуск Telegram"}]] '
+            'или [[HANDS: {"action": "open_path", "path": "ПУТЬ", "reason": "Зачем"}]] '
+            'или [[HANDS: {"action": "window_input", "window_title": "ОКНО", "text": "ТЕКСТ", "key": "enter", "reason": "Зачем"}]]. '
             "Никогда не придумывай опасные команды удаления или изменения системы."
         )
 
@@ -1035,7 +1036,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
 
         if need_auto_screen:
             yield f"data: {json.dumps({'type': 'status', 'text': '[ SYS // ЗРЕНИЕ ] Сканирую экран...'}, ensure_ascii=False)}\n\n"
-            screen_data_url = await asyncio.to_thread(capture_screen_data_url, 1280)
+            screen_data_url = await asyncio.to_thread(capture_screen_data_url, 1024)
             if screen_data_url:
                 effective_has_image = True
                 messages[0]["content"] += (
@@ -1100,7 +1101,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                                 if new_loaded:
                                     loaded = new_loaded
                                     break
-                                await asyncio.sleep(0.7)
+                                await asyncio.sleep(0.35)
                     except Exception:
                         pass
 
@@ -1122,7 +1123,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                                 loaded = await get_loaded_models(lm_url)
                                 if loaded:
                                     break
-                                await asyncio.sleep(0.7)
+                                await asyncio.sleep(0.35)
                     except Exception:
                         pass
 
@@ -1143,7 +1144,11 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
             "stream": True,
         }
         if req.mode == "chat" and role_key != "quartz":
+            # Усиленное отключение скрытых размышлений (Thinking) для мгновенного отклика Gemma
             payload["chat_template_kwargs"] = {"enable_thinking": False}
+            payload["enable_thinking"] = False
+            payload["thinking"] = False
+            messages[0]["content"] += " Отвечай сразу по существу, без внутренних размышлений и без блока <think>."
         try:
             async with httpx.AsyncClient(timeout=timeout_sec) as client:
                 async with client.stream(
@@ -1155,6 +1160,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                         yield f"data: {json.dumps({'type': 'error', 'error': err_msg}, ensure_ascii=False)}\n\n"
                         return
 
+                    reasoning_notified = False
                     async for line in response.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
@@ -1165,8 +1171,9 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                             chunk = json.loads(raw)
                             delta_obj = chunk.get("choices", [{}])[0].get("delta", {})
                             reasoning = delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or ""
-                            if reasoning and not full_reply:
-                                yield f"data: {json.dumps({'type': 'status', 'text': f'💭 {short_active} // обдумывает (можно отключить Thinking в LM Studio)...'}, ensure_ascii=False)}\n\n"
+                            if reasoning and not full_reply and not reasoning_notified:
+                                reasoning_notified = True
+                                yield f"data: {json.dumps({'type': 'status', 'text': f'💭 {short_active} // обдумывает (отключи Thinking в LM Studio для турбо-режима)...'}, ensure_ascii=False)}\n\n"
                             delta = delta_obj.get("content", "")
                             if delta:
                                 full_reply.append(delta)
@@ -2482,6 +2489,7 @@ if __name__ == "__main__":
         port=port,
         reload=False,
     )
+
 
 
 

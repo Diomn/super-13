@@ -202,7 +202,7 @@ def _encode_png_rgb(width: int, height: int, rgb_bytes: bytes) -> bytes:
         raw.extend(rgb_bytes[start : start + stride])
 
     ihdr = struct.pack("!IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    idat = zlib.compress(bytes(raw), level=4)
+    idat = zlib.compress(bytes(raw), level=1)
     return (
         b"\x89PNG\r\n\x1a\n"
         + _chunk(b"IHDR", ihdr)
@@ -211,7 +211,7 @@ def _encode_png_rgb(width: int, height: int, rgb_bytes: bytes) -> bytes:
     )
 
 
-def capture_screen_data_url(max_width: int = 1280) -> Optional[str]:
+def capture_screen_data_url(max_width: int = 1024) -> Optional[str]:
     """Захватывает скриншот всего экрана Windows через ctypes GDI32/User32 (0 МБ VRAM).
 
     Уменьшает ширину до max_width (HALFTONE StretchBlt) и возвращает data:image/...;base64,...
@@ -300,7 +300,7 @@ def capture_screen_data_url(max_width: int = 1280) -> Optional[str]:
 
             img = Image.frombytes("RGB", (dst_w, dst_h), bytes(rgb_out))
             out_buf = io.BytesIO()
-            img.save(out_buf, format="JPEG", quality=82, optimize=True)
+            img.save(out_buf, format="JPEG", quality=72, optimize=True)
             b64 = base64.b64encode(out_buf.getvalue()).decode("ascii")
             return f"data:image/jpeg;base64,{b64}"
         except Exception:
@@ -906,4 +906,5 @@ class HandsController:
             done_steps.append(f"клавиша {params['key'].upper()}")
 
         return "Выполнено: " + ", ".join(done_steps)
+
 

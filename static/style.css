@@ -741,3 +741,98 @@ textarea:focus, input[type="text"]:focus { outline: none; }
   line-height: 1.6;
   color: var(--text-secondary);
 }
+
+/* === Таймкоды и замер скорости в сообщениях (v1.12.0-TURBO-UX) === */
+.msg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+  user-select: none;
+}
+.msg.user .msg-footer {
+  color: rgba(168, 224, 218, 0.72);
+}
+.msg-latency {
+  color: var(--accent-secondary);
+  background: rgba(86, 240, 255, 0.08);
+  border: 1px solid rgba(86, 240, 255, 0.22);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 9.5px;
+}
+.msg-time {
+  opacity: 0.85;
+}
+
+/* === Визуальная индикация режима «Свободные руки» === */
+.composer.hands-free-listening {
+  border-color: rgba(46, 230, 197, 0.65);
+  box-shadow: 0 0 18px rgba(46, 230, 197, 0.18), inset 0 0 12px rgba(46, 230, 197, 0.06);
+  animation: hfComposerPulse 2.4s ease-in-out infinite;
+}
+.composer.hands-free-triggered {
+  border-color: #00f0ff !important;
+  box-shadow: 0 0 26px rgba(0, 240, 255, 0.42) !important;
+}
+@keyframes hfComposerPulse {
+  0%, 100% {
+    border-color: rgba(46, 230, 197, 0.48);
+    box-shadow: 0 0 14px rgba(46, 230, 197, 0.14);
+  }
+  50% {
+    border-color: rgba(0, 240, 255, 0.88);
+    box-shadow: 0 0 24px rgba(0, 240, 255, 0.28);
+  }
+}
+.hf-live-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(11, 20, 30, 0.88);
+  border: 1px solid rgba(46, 230, 197, 0.42);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #56f0ff;
+  letter-spacing: 0.04em;
+  box-shadow: 0 0 14px rgba(46, 230, 197, 0.14);
+  transition: all 0.2s ease;
+}
+.hf-live-pill.triggered {
+  border-color: #00f0ff;
+  background: rgba(0, 240, 255, 0.14);
+  color: #ffffff;
+  box-shadow: 0 0 20px rgba(0, 240, 255, 0.35);
+}
+.hf-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2ee6c5;
+  box-shadow: 0 0 10px #2ee6c5;
+  flex-shrink: 0;
+  animation: hfDotPulse 1.4s ease-in-out infinite;
+}
+.hf-live-pill.triggered .hf-live-dot {
+  background: #00f0ff;
+  box-shadow: 0 0 14px #00f0ff;
+}
+@keyframes hfDotPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.45); opacity: 0.45; }
+}
+.hf-live-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 680px;
+}
