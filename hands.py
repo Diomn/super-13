@@ -193,6 +193,93 @@ def resolve_popular_app(raw_name: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+
+# Словарь транслитерации/синонимов для поиска любых программ в меню «Пуск» и на Рабочем столе
+APP_TOKEN_SYNONYMS: Dict[str, List[str]] = {
+    "яндекс": ["yandex", "яндекс"],
+    "yandex": ["yandex", "яндекс"],
+    "музыка": ["music", "музыка"],
+    "music": ["music", "музыка"],
+    "редшилд": ["redshield", "red shield", "редшилд"],
+    "redshield": ["redshield", "red shield"],
+    "впн": ["vpn", "впн"],
+    "vpn": ["vpn", "впн"],
+    "дискорд": ["discord", "дискорд"],
+    "стим": ["steam", "стим"],
+    "спотифай": ["spotify", "спотифай"],
+    "обс": ["obs", "obs studio"],
+    "фотошоп": ["photoshop", "adobe photoshop"],
+    "ворд": ["word", "winword"],
+    "эксель": ["excel"],
+    "амнезия": ["amnezia", "amneziawg"],
+    "телеграм": ["telegram", "телеграм"],
+    "телеграмм": ["telegram", "телеграм"],
+}
+
+
+def _normalize_app_tokens(text: str) -> List[str]:
+    clean = re.sub(r"[^a-zA-Zа-яА-ЯёЁ0-9]+", " ", (text or "").lower()).strip()
+    return [t for t in clean.split() if len(t) >= 2]
+
+
+def find_installed_windows_app(query: str) -> Optional[Tuple[str, str]]:
+    """Ищет любую установленную программу среди ярлыков меню «Пуск» и Рабочего стола (.lnk/.url/.appref-ms).
+
+    Работает без сторонних пакетов. Возвращает (display_name, shortcut_path) или None.
+    """
+    q_tokens = _normalize_app_tokens(query)
+    if not q_tokens:
+        return None
+
+    token_groups: List[List[str]] = []
+    for tok in q_tokens:
+        syns = APP_TOKEN_SYNONYMS.get(tok, [tok])
+        token_groups.append(list(dict.fromkeys([tok, *syns])))
+
+    search_roots: List[str] = []
+    for env_key, sub in (
+        ("APPDATA", ("Microsoft", "Windows", "Start Menu", "Programs")),
+        ("PROGRAMDATA", ("Microsoft", "Windows", "Start Menu", "Programs")),
+        ("USERPROFILE", ("Desktop",)),
+        ("PUBLIC", ("Desktop",)),
+    ):
+        base = os.environ.get(env_key)
+        if base:
+            search_roots.append(os.path.join(base, *sub))
+
+    best_score = 0
+    best_match: Optional[Tuple[str, str]] = None
+    allowed_shortcut_exts = {".lnk", ".url", ".appref-ms"}
+
+    for root in search_roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fname in filenames:
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in allowed_shortcut_exts:
+                    continue
+                stem = os.path.splitext(fname)[0]
+                stem_low = stem.lower()
+                if any(bad in stem_low for bad in ("uninstall", "удалить", "deinstall", "readme", "help")):
+                    continue
+
+                matched_groups = 0
+                for grp in token_groups:
+                    if any(variant in stem_low for variant in grp):
+                        matched_groups += 1
+
+                if matched_groups == len(token_groups):
+                    score = 100 + matched_groups * 20 - min(40, abs(len(stem_low) - len(query.strip())))
+                    if ext == ".lnk":
+                        score += 5
+                    if score > best_score:
+                        best_score = score
+                        best_match = (stem, os.path.join(dirpath, fname))
+
+    return best_match
+
+
 def _encode_png_rgb(width: int, height: int, rgb_bytes: bytes) -> bytes:
     """Чистый Python-кодировщик RGB -> PNG без сторонних библиотек."""
     def _chunk(tag: bytes, data: bytes) -> bytes:
@@ -352,7 +439,7 @@ def validate_open_path(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
     if SHELL_META_RE.search(raw_path):
         return False, "Запрещённые спецсимволы в пути.", {}
 
-    resolved = resolve_popular_app(raw_path)
+    resolved = resolve_popular_app(raw_path) or find_installed_windows_app(raw_path)
     if resolved:
         label, exe_path = resolved
         return True, f"Открыть приложение: {label}", {"path": exe_path, "is_known_app": True, "label": label}
@@ -390,7 +477,11 @@ def validate_run_command(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, A
     cmd_name = tokens[0].lower()
     args = tokens[1:]
 
-    resolved_app = resolve_popular_app(raw_cmd) or resolve_popular_app(cmd_name)
+    resolved_app = (
+        resolve_popular_app(raw_cmd)
+        or resolve_popular_app(cmd_name)
+        or find_installed_windows_app(raw_cmd)
+    )
     if resolved_app:
         label, exe_path = resolved_app
         return True, f"Запустить приложение: {label}", {
@@ -850,9 +941,10 @@ class HandsController:
         if params.get("is_known_app"):
             if sys.platform != "win32":
                 raise RuntimeError("Запуск приложений поддерживается на Windows.")
-            if "://" in target:
+            low_t = target.lower()
+            if "://" in target or low_t.endswith((".lnk", ".url", ".appref-ms")):
                 os.startfile(target)  # type: ignore[attr-defined]
-                return f"Запущено приложение через протокол: {params.get('label', target)}"
+                return f"Запущено приложение: {params.get('label', target)}"
             subprocess.Popen([target], shell=False)
             return f"Запущено приложение: {params.get('label', target)}"
         p = Path(target)
@@ -868,11 +960,12 @@ class HandsController:
         mode = params.get("mode", "cli")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if mode == "gui":
-            if argv and "://" in str(argv[0]):
+            first_arg = str(argv[0]) if argv else ""
+            if first_arg and ("://" in first_arg or first_arg.lower().endswith((".lnk", ".url", ".appref-ms"))):
                 if sys.platform != "win32":
                     raise RuntimeError("Запуск приложений поддерживается на Windows.")
-                os.startfile(str(argv[0]))  # type: ignore[attr-defined]
-                return f"Запущено приложение через протокол: {argv[0]}"
+                os.startfile(first_arg)  # type: ignore[attr-defined]
+                return f"Запущено приложение: {Path(first_arg).stem if '://' not in first_arg else first_arg}"
             subprocess.Popen(argv, shell=False)
             return f"Запущено приложение: {' '.join(argv)}"
         res = subprocess.run(
