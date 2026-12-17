@@ -19,6 +19,8 @@ const MIXER_PRESETS = {
   original: { label: "Оригинал", rate: 0.98, detune: 0, clarity: 0, metal: 0 },
   nanosuit: { label: "Нанокостюм", rate: 0.98, detune: -95, clarity: 4.5, metal: 65 },
   soft:     { label: "Мягкий борт", rate: 0.96, detune: -30, clarity: -2.6, metal: 0 },
+  jarvis:   { label: "Джарвис", rate: 1.02, detune: -55, clarity: 3.2, metal: 25 },
+  alice:    { label: "Алиса", rate: 1.05, detune: 35, clarity: 2.0, metal: 0 },
 };
 
 function loadMixerState() {
@@ -930,6 +932,8 @@ function mountSettingsModal() {
               <option value="original">Оригинал (чистый)</option>
               <option value="nanosuit">Нанокостюм</option>
               <option value="soft">Мягкий борт</option>
+              <option value="jarvis">Джарвис (чёткий борт)</option>
+              <option value="alice">Алиса (живой голос)</option>
               <option value="custom">Свой (микшер)</option>
             </select>
           </div>
@@ -3300,4 +3304,5 @@ function renderHandsLog() {
 
 init();
 window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));
+
 
