@@ -124,7 +124,10 @@ POPULAR_APP_ALIASES: Dict[str, Dict[str, Any]] = {
             r"%APPDATA%\Telegram Desktop\Telegram.exe",
             r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe",
             r"C:\Program Files\Telegram Desktop\Telegram.exe",
+            r"D:\Telegram Desktop\Telegram.exe",
+            r"G:\Telegram Desktop\Telegram.exe",
         ],
+        "uri": "tg://",
     },
     "телеграм": {"alias": "telegram"},
     "телеграмм": {"alias": "telegram"},
@@ -182,6 +185,8 @@ def resolve_popular_app(raw_name: str) -> Optional[Tuple[str, str]]:
         expanded = os.path.expandvars(tpl)
         if os.path.exists(expanded):
             return entry["label"], expanded
+    if entry.get("uri"):
+        return entry["label"], str(entry["uri"])
     # Если это "браузер" и Chrome не найден — пробуем Edge
     if key == "браузер":
         return resolve_popular_app("edge")
@@ -845,9 +850,9 @@ class HandsController:
         if params.get("is_known_app"):
             if sys.platform != "win32":
                 raise RuntimeError("Запуск приложений поддерживается на Windows.")
-            if os.path.exists(target):
-                subprocess.Popen([target], shell=False)
-                return f"Запущено приложение: {params.get('label', target)}"
+            if "://" in target:
+                os.startfile(target)  # type: ignore[attr-defined]
+                return f"Запущено приложение через протокол: {params.get('label', target)}"
             subprocess.Popen([target], shell=False)
             return f"Запущено приложение: {params.get('label', target)}"
         p = Path(target)
@@ -863,6 +868,11 @@ class HandsController:
         mode = params.get("mode", "cli")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if mode == "gui":
+            if argv and "://" in str(argv[0]):
+                if sys.platform != "win32":
+                    raise RuntimeError("Запуск приложений поддерживается на Windows.")
+                os.startfile(str(argv[0]))  # type: ignore[attr-defined]
+                return f"Запущено приложение через протокол: {argv[0]}"
             subprocess.Popen(argv, shell=False)
             return f"Запущено приложение: {' '.join(argv)}"
         res = subprocess.run(
