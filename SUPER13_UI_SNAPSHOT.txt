@@ -1,4 +1,4 @@
-# SUPER-13 UI SNAPSHOT | v1.18.0-STITCH-1TO1 | 2026-12-19 04:48:20
+# SUPER-13 UI SNAPSHOT | v1.18.1-PHOTO-SCROLL | 2026-12-19 04:53:18
 
 ===== FILE: docs/DESIGN.md =====
 # DESIGN.md — Сверх-13 (Единый Борт / Нью-Вегас 2099, v2.0)
@@ -73,7 +73,7 @@
             <span class="brand-dot" aria-hidden="true"></span>
             <span id="platformTitle">Сверх-13</span>
             <span class="brand-sep">|</span>
-            <span class="version-pill" id="versionPill">1.18.0</span>
+            <span class="version-pill" id="versionPill">1.18.1</span>
             <strong id="callsignLabel" class="hidden">Борт</strong>
           </div>
 
@@ -3249,8 +3249,10 @@ function mountPhotoTab() {
         </div>
       </div>
 
-      <div id="photoGalleryGrid" class="s13-photo-masonry">
-        <div class="s13-photo-empty">Здесь появятся твои арты. Опиши идею внизу (или надиктуй через 🎤) и нажми «Нарисовать».</div>
+      <div class="s13-photo-scroll">
+        <div id="photoGalleryGrid" class="s13-photo-masonry">
+          <div class="s13-photo-empty">Здесь появятся твои арты. Опиши идею внизу (или надиктуй через 🎤) и нажми «Нарисовать».</div>
+        </div>
       </div>
 
       <div class="s13-synth-dock">
@@ -6969,6 +6971,24 @@ input[type="range"].hud-slider::-webkit-slider-thumb {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+
+/* === FIX v1.18.1: Strict Vertical Scroll for Photo Masonry (No Horizontal Column Overflow) === */
+.s13-photo-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 6px 156px;
+}
+.s13-photo-masonry {
+  flex: none !important;
+  height: auto !important;
+  overflow: visible !important;
+  padding: 0 !important;
+  columns: 3 220px;
+  column-gap: 12px;
 }
 
 

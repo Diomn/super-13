@@ -3029,8 +3029,10 @@ function mountPhotoTab() {
         </div>
       </div>
 
-      <div id="photoGalleryGrid" class="s13-photo-masonry">
-        <div class="s13-photo-empty">Здесь появятся твои арты. Опиши идею внизу (или надиктуй через 🎤) и нажми «Нарисовать».</div>
+      <div class="s13-photo-scroll">
+        <div id="photoGalleryGrid" class="s13-photo-masonry">
+          <div class="s13-photo-empty">Здесь появятся твои арты. Опиши идею внизу (или надиктуй через 🎤) и нажми «Нарисовать».</div>
+        </div>
       </div>
 
       <div class="s13-synth-dock">
