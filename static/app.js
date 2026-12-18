@@ -434,7 +434,50 @@ function injectUiStyles() {
       padding: 12px;
     }
     .s13-slider-row { display: flex; flex-direction: column; gap: 4px; }
-    .s13-slider-row input[type="range"] { width: 100%; accent-color: #2ee6c5; cursor: pointer; }
+    .s13-slider-row input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, rgba(46, 230, 197, 0.45), rgba(86, 240, 255, 0.2));
+      outline: none;
+      cursor: pointer;
+    }
+    .s13-slider-row input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #2ee6c5;
+      border: 2px solid #e6fffa;
+      box-shadow: 0 0 12px rgba(46, 230, 197, 0.85);
+      cursor: pointer;
+    }
+    .s13-mode-dock .s13-pill-btn, .s13-mode-dock .tts-toggle-btn {
+      border-radius: 999px;
+      padding: 5px 11px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .s13-mode-dock .s13-pill-btn.hands-on,
+    .s13-mode-dock .s13-pill-btn.hands-free-on,
+    .s13-mode-dock .s13-pill-btn.tg-on,
+    .s13-mode-dock .tts-toggle-btn.active {
+      border-color: rgba(46, 230, 197, 0.85);
+      background: linear-gradient(135deg, rgba(46, 230, 197, 0.24), rgba(0, 240, 255, 0.14));
+      color: #c8fff4;
+      box-shadow: 0 0 14px rgba(46, 230, 197, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+    .s13-mode-dock .s13-pill-btn.shadow-on {
+      border-color: rgba(168, 85, 247, 0.92);
+      background: linear-gradient(135deg, rgba(168, 85, 247, 0.34), rgba(139, 92, 246, 0.18));
+      color: #f3e8ff;
+      box-shadow: 0 0 16px rgba(168, 85, 247, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+    .s13-prog-fill {
+      box-shadow: 0 0 12px rgba(46, 230, 197, 0.65);
+    }
     .s13-val { color: #56f0ff; font-variant-numeric: tabular-nums; }
     .s13-btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
     .s13-action-btn {
@@ -1956,21 +1999,14 @@ function startLiveWaveform(stream) {
   const source = state.audioCtx.createMediaStreamSource(stream);
   state.analyser = state.audioCtx.createAnalyser();
   state.analyser.fftSize = 256;
-  state.analyser.smoothingTimeConstant = 0.82;
+  state.analyser.smoothingTimeConstant = 0.78;
   source.connect(state.analyser);
 
   const timeData = new Uint8Array(state.analyser.fftSize);
-  let smoothAmp = 0.08;
+  const freqData = new Uint8Array(state.analyser.frequencyBinCount);
+  const barCount = 45; // нечётное — симметрия относительно центра
+  const smoothBars = new Float32Array(barCount).fill(0.08);
   let phase = 0;
-
-  const halfSteps = 44;
-  const pulseTrail = new Float32Array(halfSteps).fill(0.08);
-
-  const layers = [
-    { freq: 4.2, speed: 1.0,  ampMul: 1.0,  width: 2.2, alpha: 0.96, cMid: "#00f0ff", cEdge: "#2ee6c5", glow: "#00f0ff" },
-    { freq: 6.0, speed: 1.35, ampMul: 0.68, width: 1.5, alpha: 0.72, cMid: "#ff2a85", cEdge: "#8a5cf6", glow: "#ff2a85" },
-    { freq: 2.6, speed: 0.7,  ampMul: 0.45, width: 1.1, alpha: 0.5,  cMid: "#56f0ff", cEdge: "#00f0ff", glow: "#56f0ff" },
-  ];
 
   const render = () => {
     const dpr = window.devicePixelRatio || 1;
@@ -1984,98 +2020,68 @@ function startLiveWaveform(stream) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    let targetAmp = 0.14;
+    let rms = 0.08;
     if (state.analyser && state.isRecording) {
       state.analyser.getByteTimeDomainData(timeData);
+      state.analyser.getByteFrequencyData(freqData);
       let sumSq = 0;
       for (let i = 0; i < timeData.length; i++) {
         const v = (timeData[i] - 128) / 128;
         sumSq += v * v;
       }
-      const rms = Math.sqrt(sumSq / timeData.length);
-      targetAmp = Math.min(1.0, 0.09 + rms * 5.8);
+      rms = Math.min(1.0, Math.sqrt(sumSq / timeData.length) * 5.2);
     } else if (state.isTranscribing) {
-      targetAmp = 0.34 + 0.16 * Math.sin(performance.now() * 0.008);
+      rms = 0.42 + 0.18 * Math.sin(performance.now() * 0.008);
     }
+    phase += state.isRecording ? 0.14 : 0.18;
 
-    const lerp = targetAmp > smoothAmp ? 0.3 : 0.12;
-    smoothAmp += (targetAmp - smoothAmp) * lerp;
-
-    for (let i = halfSteps - 1; i > 0; i--) {
-      pulseTrail[i] = pulseTrail[i - 1] * 0.975;
-    }
-    pulseTrail[0] = smoothAmp;
-    phase += state.isRecording ? 0.11 + smoothAmp * 0.08 : 0.15;
-
-    const midX = w / 2;
     const midY = h / 2;
-    const maxH = h * 0.45;
+    const midIdx = (barCount - 1) / 2;
+    const stepX = w / barCount;
+    const barW = Math.max(2, Math.min(3.5, stepX * 0.52));
+    const maxBarH = h * 0.86;
+
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0.0, "rgba(46, 230, 197, 0.25)");
+    grad.addColorStop(0.25, "#2ee6c5");
+    grad.addColorStop(0.5, state.isTranscribing ? "#a855f7" : "#56f0ff");
+    grad.addColorStop(0.75, "#2ee6c5");
+    grad.addColorStop(1.0, "rgba(46, 230, 197, 0.25)");
 
     ctx.save();
-    ctx.strokeStyle = "rgba(46, 230, 197, 0.16)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, midY);
-    ctx.lineTo(w, midY);
-    ctx.stroke();
+    ctx.fillStyle = grad;
+    ctx.shadowColor = state.isTranscribing ? "#a855f7" : "#2ee6c5";
+    ctx.shadowBlur = 10;
 
-    const tickStep = Math.max(16, Math.floor(w / 22));
-    ctx.strokeStyle = "rgba(86, 240, 255, 0.14)";
-    for (let dx = tickStep; dx < midX - 8; dx += tickStep) {
-      const th = dx % (tickStep * 2) === 0 ? 4 : 2;
+    for (let i = 0; i < barCount; i++) {
+      const distNorm = Math.abs(i - midIdx) / midIdx; // 0 в центре, 1 по краям
+      const envelope = Math.pow(1 - distNorm * 0.88, 1.35);
+      let energy = 0.09;
+      if (state.analyser && state.isRecording) {
+        const bin = Math.min(freqData.length - 1, Math.floor(distNorm * 28) + 2);
+        const fVal = (freqData[bin] || 0) / 255;
+        const ripple = 0.55 + 0.45 * Math.abs(Math.sin(i * 0.55 - phase));
+        energy = Math.min(1.0, (0.08 + rms * 0.72 + fVal * 0.65) * envelope * ripple);
+      } else {
+        const wave = 0.3 + 0.7 * Math.abs(Math.sin(i * 0.45 - phase));
+        energy = Math.min(1.0, rms * envelope * wave);
+      }
+      const lerp = energy > smoothBars[i] ? 0.38 : 0.16;
+      smoothBars[i] += (energy - smoothBars[i]) * lerp;
+
+      const bh = Math.max(3, smoothBars[i] * maxBarH);
+      const x = i * stepX + (stepX - barW) / 2;
+      const y = midY - bh / 2;
+      const r = barW / 2;
+
       ctx.beginPath();
-      ctx.moveTo(midX - dx, midY - th);
-      ctx.lineTo(midX - dx, midY + th);
-      ctx.moveTo(midX + dx, midY - th);
-      ctx.lineTo(midX + dx, midY + th);
-      ctx.stroke();
+      if (ctx.roundRect) {
+        ctx.roundRect(x, y, barW, bh, r);
+      } else {
+        ctx.rect(x, y, barW, bh);
+      }
+      ctx.fill();
     }
-    ctx.restore();
-
-    layers.forEach((layer, idx) => {
-      const grad = ctx.createLinearGradient(0, 0, w, 0);
-      grad.addColorStop(0.0, "rgba(0, 240, 255, 0)");
-      grad.addColorStop(0.22, layer.cEdge);
-      grad.addColorStop(0.5, layer.cMid);
-      grad.addColorStop(0.78, layer.cEdge);
-      grad.addColorStop(1.0, "rgba(0, 240, 255, 0)");
-
-      ctx.save();
-      ctx.strokeStyle = grad;
-      ctx.globalAlpha = layer.alpha;
-      ctx.lineWidth = layer.width;
-      ctx.lineCap = "round";
-      ctx.shadowColor = layer.glow;
-      ctx.shadowBlur = idx === 0 ? 14 : 8;
-
-      [-1, 1].forEach((dir) => {
-        ctx.beginPath();
-        for (let i = 0; i < halfSteps; i++) {
-          const t = i / (halfSteps - 1);
-          const x = midX + dir * t * (midX - 2);
-          const edgeFade = Math.pow(1 - t, 1.35);
-          const trailAmp = pulseTrail[i];
-          const carrier = Math.sin(t * Math.PI * layer.freq - phase * layer.speed + idx * 1.1);
-          const harmonic = Math.sin(t * Math.PI * (layer.freq * 1.8) - phase * layer.speed * 1.4);
-          const y = midY + (carrier * 0.72 + harmonic * 0.28) * edgeFade * maxH * trailAmp * layer.ampMul;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-      });
-      ctx.restore();
-    });
-
-    const coreR = 2.8 + smoothAmp * 4.2;
-    const coreGrad = ctx.createRadialGradient(midX, midY, 0.5, midX, midY, coreR * 2.6);
-    coreGrad.addColorStop(0, "#ffffff");
-    coreGrad.addColorStop(0.4, state.isTranscribing ? "#8a5cf6" : "#00f0ff");
-    coreGrad.addColorStop(1, "rgba(0, 240, 255, 0)");
-    ctx.save();
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(midX, midY, coreR * 2.6, 0, Math.PI * 2);
-    ctx.fill();
     ctx.restore();
 
     if (state.isRecording || state.isTranscribing) {
@@ -2822,7 +2828,7 @@ function mountPhotoTab() {
 
         <div class="s13-field">
           <div class="s13-label">
-            <label for="photoPromptInput">Что нарисовать (по-русски)</label>
+            <label for="photoPromptInput">Промпт (RU / EN — автоопределение)</label>
             <button type="button" id="btnPhotoMic" class="s13-mic-inline-btn" title="Надиктовать промпт голосом (локальный Whisper CPU, без автозапуска)">🎤 Надиктовать</button>
           </div>
           <textarea id="photoPromptInput" class="s13-textarea" style="min-height:110px;" placeholder="Опиши идею своими словами или нажми 🎤..."></textarea>
@@ -2831,9 +2837,9 @@ function mountPhotoTab() {
         <div class="s13-field">
           <label class="s13-label" for="photoSizeSelect">Формат картинки</label>
           <select id="photoSizeSelect" class="s13-select">
-            <option value="1024x1024">Квадрат (1:1)</option>
-            <option value="1280x720">Широкий экран (16:9)</option>
-            <option value="768x1024">Вертикальный (3:4)</option>
+            <option value="1024x1024">Квадрат (1:1 • 1024×1024)</option>
+            <option value="1280x720">Широкий (16:9 • 1280×720)</option>
+            <option value="768x1024">Вертикальный (3:4 • 768×1024)</option>
           </select>
         </div>
 
@@ -3055,7 +3061,7 @@ function mountVideoTab() {
 
         <div class="s13-field">
           <div class="s13-label">
-            <label for="videoPromptInput">Сцена для видео (по-русски)</label>
+            <label for="videoPromptInput">Сцена для видео (RU / EN — авто)</label>
             <button type="button" id="btnVideoMic" class="s13-mic-inline-btn" title="Надиктовать сцену голосом (локальный Whisper CPU, без автозапуска)">🎤 Надиктовать</button>
           </div>
           <textarea id="videoPromptInput" class="s13-textarea" style="min-height:110px;" placeholder="Опиши движение, камеру и сцену или нажми 🎤..."></textarea>

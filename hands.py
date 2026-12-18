@@ -883,9 +883,25 @@ Write-Output ("OK|" + [string]$chosen.SourceAppUserModelId)
         return f"SMTC [{command.upper()}] отправлено адресно в «{app_id}»"
     if out.startswith("NOT_FOUND|"):
         active = out.split("|", 1)[1].strip()
+        # Умный фолбэк для Electron-плееров (например, Яндекс Музыка), которые не регистрируются в SMTC до первого Play
+        focused = None
+        for cand in [app_query, *variants]:
+            if cand and len(cand) >= 3:
+                focused = _win32_focus_window(cand)
+                if focused:
+                    break
+        if focused:
+            if command in ("play", "pause", "toggle"):
+                _win32_press_vk(0x20)  # Space — универсальный Play/Pause в сфокусированном плеере
+                return f"SMTC спала → фокус на «{focused[:45]}» + Space ({command.upper()})"
+            if command == "next":
+                _win32_press_vk(0xB0)
+                return f"SMTC спала → фокус на «{focused[:45]}» + NEXT"
+            if command == "prev":
+                _win32_press_vk(0xB1)
+                return f"SMTC спала → фокус на «{focused[:45]}» + PREV"
         raise RuntimeError(
-            f"Плеер «{app_query}» не найден среди активных медиа-сессий Windows "
-            f"(активные: {active or 'нет'}). Сначала открой приложение."
+            f"Плеер «{app_query}» не найден ни в SMTC (активные: {active or 'нет'}), ни среди открытых окон. Сначала открой приложение."
         )
     err = (res.stderr or out or "ошибка PowerShell SMTC").strip()[:220]
     raise RuntimeError(f"Сбой Windows SMTC: {err}")

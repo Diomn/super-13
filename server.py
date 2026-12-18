@@ -37,7 +37,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.16.1-UNIFIED-UI"
+APP_VERSION = "1.16.2-BOARD-21"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -2377,11 +2377,15 @@ async def generate_photo(req: PhotoGenerateRequest) -> JSONResponse:
             img_resp.raise_for_status()
             img_bytes = img_resp.content
             try:
+                ram_now = int(get_system_memory_info().get("ram_percent", 0))
+                need_unload = ram_now >= 82
                 await client.post(
                     f"{comfy_url}/free",
-                    json={"unload_models": False, "free_memory": True},
+                    json={"unload_models": need_unload, "free_memory": True},
                     timeout=5.0,
                 )
+                if need_unload:
+                    gc.collect()
             except Exception:
                 pass
 
@@ -2632,11 +2636,15 @@ async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
             media_resp.raise_for_status()
             media_bytes = media_resp.content
             try:
+                ram_now = int(get_system_memory_info().get("ram_percent", 0))
+                need_unload = ram_now >= 82
                 await client.post(
                     f"{comfy_url}/free",
-                    json={"unload_models": False, "free_memory": True},
+                    json={"unload_models": need_unload, "free_memory": True},
                     timeout=5.0,
                 )
+                if need_unload:
+                    gc.collect()
             except Exception:
                 pass
 

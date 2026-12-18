@@ -1,12 +1,4 @@
-# SUPER-13 FULL SNAPSHOT | v1.16.1-UNIFIED-UI | 2026-12-18 19:33:44
-# SESSION SUMMARY (последняя сессия)
-# Открыто: 2026-12-18 19:10:29 | Закрыто: 2026-12-18 19:33:44
-# Активная модель: не загружена | Сообщений за сессию: 0
-# Последние действия «Рук»:
-#   - [error] media_control: Медиа (SMTC): Воспроизвести в «Яндекс Музыка»
-#   - [executed] run_command: Запустить приложение: Яндекс Музыка
-#   - [error] media_control: Медиа (SMTC): Воспроизвести в «Яндекс Музыка»
-#   - [executed] run_command: Запустить приложение: Яндекс Музыка
+# SUPER-13 FULL SNAPSHOT | v1.16.2-BOARD-21 | 2026-12-18 19:42:51
 
 ===== FILE: docs/ROADMAP.md =====
 # Дорожная карта комплекса «Сверх-13»
@@ -123,6 +115,7 @@
 * **v1.15.1-TG-FIX (фикс «Связного»):** исправлен баг `getUpdates` (переведён с GET-параметра `allowed_updates` на `POST json`, из-за которого Telegram Bot API возвращал HTTP 400 и бот молчал); добавлена авторегистрация меню команд через `setMyCommands` (`/photo`, `/status`, `/sleep`, `/help`) и живой статус-отклик с таймером для `/photo`.
 * **v1.16.0-OPT-CORE (Блок 10 — «Продуктовая оптимизация, Зеро 2.5 и Единый Борт»):** внедрён «Зеро 2.5» (выгрузка Whisper из RAM перед рендером «Синта», простой ComfyUI снижен до 2 мин, мягкий лимит >85% RAM, остановка фоновых поллингов при `document.hidden`, общий `httpx.AsyncClient`); исправлены 2 бага Telegram (убран дубль фото по `/photo` и добавлен сброс старой очереди `getUpdates` при старте); убрана лишняя планка 3 ролей в пользу Единого Борта с тумблером `[ 🕶 ТЕНЬ: ВЫКЛ / ВКЛ ]` и защитой переводчика «Синта» от отказов LLM; добавлен сквозной автотест `tests/smoke_test.py`.
 * **v1.16.1-UNIFIED-UI («Единый Борт 2.0 + Чистое закрытие CMD»):** в `hands.py` добавлен `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` + `DEVNULL` при запуске GUI/UWP-приложений, чтобы запущенные «Руками» программы не удерживали окно `cmd.exe` после закрытия пульта; разгружена верхняя шапка (остались только телеметрия, `💤 Сон` и `⚙ Настройки`), все оперативные тумблеры (`Слух`, `Своб. руки`, `Голос`, `Руки`, `Тень`, `TG`) сведены в компактную док-панель прямо над строкой ввода, усилено бирюзовое свечение микрофона и убраны хвосты `v1.4-NEON`.
+* **v1.16.2-BOARD-21 («Единый Борт 2.1: Неоновая капсула + Анти-фриз ComfyUI + Фолбэк Яндекс Музыки»):** добавлен автоматический сброс весов ComfyUI (`unload_models: True`) после рендера при RAM >= 82% (убирает 5-минутные зависания в своп); в `hands.py` добавлен умный фолбэк для Electron-плееров (Яндекс Музыка), если Windows SMTC ещё не активна (фокус окна + `Space`); во вкладках «Фото» и «Видео» убраны путающие подписи `(по-русски)` и показаны точные пиксели (`1024×1024`, `1280×720`, `768×1024`); перенесён визуал из отобранных концептов (строго 2 акцента: бирюза + фиолетовый) — скруглённая капсула ввода, вертикальный эквалайзер голоса в стиле Gemini, объёмные неоновые тумблеры и светящиеся ползунки.
 
 
 ===== FILE: docs/LESSONS.md =====
@@ -191,6 +184,16 @@
 * **Симптом:** после закрытия пульта сервер уже остановлен (`POST /api/shutdown 200 OK`), но консоль `cmd.exe` остаётся открытой и печатает логи запущенного плеера (например, Яндекс Музыки).
 * **Причина:** дочерний GUI/Electron-процесс, запущенный через `subprocess.Popen` без отвязки, наследует `stdout`/`stderr` консоли Windows.
 * **Правило:** при запуске GUI и UWP приложений в `hands.py` всегда передавать `stdin/stdout/stderr=subprocess.DEVNULL`, `close_fds=True` и `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`.
+
+### 13. Зависание ПК на 5–6 минут при серии генераций в ComfyUI на 90%+ RAM
+* **Симптом:** после 4–5 картинок подряд (особенно при смене 1:1 ↔ 16:9) оба монитора и мышь намертво зависают на несколько минут, пока Windows разгребает файл подкачки.
+* **Причина:** после рендера `/free` вызывался с `unload_models: False`, поэтому веса `z_image_turbo_bf16` + `qwen_3_4b` оставались в памяти и при перевыделении буферов уводили систему в глухой своп.
+* **Правило:** после каждого рендера проверять `ram_percent`; если ОЗУ >= 82%, слать в ComfyUI `{"unload_models": True, "free_memory": True}` и вызывать `gc.collect()`.
+
+### 14. Electron-плеер (Яндекс Музыка) не виден в Windows SMTC до первого нажатия Play
+* **Симптом:** окно Яндекс Музыки уже открыто, но `media_control` через SMTC возвращает `активные: нет`.
+* **Причина:** Electron-приложения регистрируют медиа-сессию Windows SMTC только после первого старта трека.
+* **Правило:** при `NOT_FOUND` в `_win_smtc_media_control` делать фолбэк — находить окно плеера через `_win32_focus_window()` и отправлять `Space` (`0x20`) для Play/Pause.
 
 
 ===== FILE: config.json =====
@@ -378,7 +381,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.16.1-UNIFIED-UI"
+APP_VERSION = "1.16.2-BOARD-21"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -2718,11 +2721,15 @@ async def generate_photo(req: PhotoGenerateRequest) -> JSONResponse:
             img_resp.raise_for_status()
             img_bytes = img_resp.content
             try:
+                ram_now = int(get_system_memory_info().get("ram_percent", 0))
+                need_unload = ram_now >= 82
                 await client.post(
                     f"{comfy_url}/free",
-                    json={"unload_models": False, "free_memory": True},
+                    json={"unload_models": need_unload, "free_memory": True},
                     timeout=5.0,
                 )
+                if need_unload:
+                    gc.collect()
             except Exception:
                 pass
 
@@ -2973,11 +2980,15 @@ async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
             media_resp.raise_for_status()
             media_bytes = media_resp.content
             try:
+                ram_now = int(get_system_memory_info().get("ram_percent", 0))
+                need_unload = ram_now >= 82
                 await client.post(
                     f"{comfy_url}/free",
-                    json={"unload_models": False, "free_memory": True},
+                    json={"unload_models": need_unload, "free_memory": True},
                     timeout=5.0,
                 )
+                if need_unload:
+                    gc.collect()
             except Exception:
                 pass
 
@@ -4335,9 +4346,25 @@ Write-Output ("OK|" + [string]$chosen.SourceAppUserModelId)
         return f"SMTC [{command.upper()}] отправлено адресно в «{app_id}»"
     if out.startswith("NOT_FOUND|"):
         active = out.split("|", 1)[1].strip()
+        # Умный фолбэк для Electron-плееров (например, Яндекс Музыка), которые не регистрируются в SMTC до первого Play
+        focused = None
+        for cand in [app_query, *variants]:
+            if cand and len(cand) >= 3:
+                focused = _win32_focus_window(cand)
+                if focused:
+                    break
+        if focused:
+            if command in ("play", "pause", "toggle"):
+                _win32_press_vk(0x20)  # Space — универсальный Play/Pause в сфокусированном плеере
+                return f"SMTC спала → фокус на «{focused[:45]}» + Space ({command.upper()})"
+            if command == "next":
+                _win32_press_vk(0xB0)
+                return f"SMTC спала → фокус на «{focused[:45]}» + NEXT"
+            if command == "prev":
+                _win32_press_vk(0xB1)
+                return f"SMTC спала → фокус на «{focused[:45]}» + PREV"
         raise RuntimeError(
-            f"Плеер «{app_query}» не найден среди активных медиа-сессий Windows "
-            f"(активные: {active or 'нет'}). Сначала открой приложение."
+            f"Плеер «{app_query}» не найден ни в SMTC (активные: {active or 'нет'}), ни среди открытых окон. Сначала открой приложение."
         )
     err = (res.stderr or out or "ошибка PowerShell SMTC").strip()[:220]
     raise RuntimeError(f"Сбой Windows SMTC: {err}")
@@ -5771,7 +5798,7 @@ def run_auto_sync(
 
 
 ===== FILE: tests/smoke_test.py =====
-"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.16.1-UNIFIED-UI).
+"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.16.2-BOARD-21).
 
 Запуск из корня проекта:
     python tests/smoke_test.py
@@ -5805,7 +5832,7 @@ def check_ast_and_static_contracts() -> None:
         ast.parse(p.read_text(encoding="utf-8"), filename=rel)
 
     srv_txt = (ROOT / "server.py").read_text(encoding="utf-8")
-    assert 'APP_VERSION = "1.16.1-UNIFIED-UI"' in srv_txt
+    assert 'APP_VERSION = "1.16.2-BOARD-21"' in srv_txt
     assert "ZERO_SYNTH_IDLE_SEC = 2 * 60" in srv_txt
     assert "ZERO_RAM_WARN_LIMIT = 85" in srv_txt
     assert "get_shared_http_client" in srv_txt
@@ -5813,12 +5840,14 @@ def check_ast_and_static_contracts() -> None:
     assert "not req.from_telegram" in srv_txt
     assert "unload_whisper_model()" in srv_txt
     assert "_is_llm_refusal" in srv_txt
+    assert "need_unload = ram_now >= 82" in srv_txt
 
     tg_txt = (ROOT / "telegram_bridge.py").read_text(encoding="utf-8")
     assert "_flush_stale_updates" in tg_txt
 
     hands_txt = (ROOT / "hands.py").read_text(encoding="utf-8")
     assert "DETACHED_PROCESS" in hands_txt
+    assert "SMTC спала" in hands_txt
 
     js_txt = (ROOT / "static/app.js").read_text(encoding="utf-8")
     assert "s13ModeDock" in js_txt
@@ -5864,7 +5893,7 @@ def check_runtime_modules() -> None:
     from telegram_bridge import TelegramBridge
     from fastapi.testclient import TestClient
 
-    assert server.APP_VERSION == "1.16.1-UNIFIED-UI"
+    assert server.APP_VERSION == "1.16.2-BOARD-21"
     assert server.ZERO_SYNTH_IDLE_SEC == 120
     assert server.ZERO_RAM_WARN_LIMIT == 85
     assert server.get_shared_http_client() is server.get_shared_http_client()
@@ -5889,7 +5918,7 @@ def check_runtime_modules() -> None:
         assert skipped == 1 and tb._offset == 501
 
     client = TestClient(server.app)
-    assert client.get("/api/config").json()["version"] == "1.16.1-UNIFIED-UI"
+    assert client.get("/api/config").json()["version"] == "1.16.2-BOARD-21"
     assert "ram_high" in client.get("/api/system/memory").json()
     assert "sessions" in client.get("/api/history").json()
     assert client.get("/api/hands/status").json()["enabled"] is False
@@ -5901,7 +5930,7 @@ def main() -> None:
     check_ast_and_static_contracts()
     check_hands_security_and_features()
     check_runtime_modules()
-    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.16.1-UNIFIED-UI) ===")
+    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.16.2-BOARD-21) ===")
 
 
 if __name__ == "__main__":
@@ -5936,7 +5965,7 @@ if __name__ == "__main__":
           <div>
             <div class="brand-title">
               <span id="platformTitle">СВЕРХ-13</span>
-              <span class="version-pill" id="versionPill">1.16.1</span>
+              <span class="version-pill" id="versionPill">1.16.2</span>
             </div>
             <div class="brand-sub">Позывной: <strong id="callsignLabel">Борт</strong></div>
           </div>
@@ -5975,8 +6004,8 @@ if __name__ == "__main__":
             </div>
             <div class="welcome-copy">
               <h1>СВЕРХ-13 — Бортовой комплекс на связи</h1>
-              <p>Единый <strong id="welcomeCallsign">Борт</strong> на связи. Режим <strong>Тень</strong> (без цензуры) — в шапке, <strong>Кварц</strong> работает под капотом вкладки «Разбор».</p>
-              <span class="welcome-tech">КВАНТОВЫЙ ИНТЕРФЕЙС // СТАТУС: СОПРЯЖЕНИЕ УСТАНОВЛЕНО // CORE v1.16.1 // ЕДИНЫЙ БОРТ</span>
+              <p>Единый <strong id="welcomeCallsign">Борт</strong> на связи. Режим <strong>Тень</strong> (без цензуры) — в док-панели внизу, <strong>Кварц</strong> работает под капотом вкладки «Разбор».</p>
+              <span class="welcome-tech">КВАНТОВЫЙ ИНТЕРФЕЙС // СТАТУС: СОПРЯЖЕНИЕ УСТАНОВЛЕНО // CORE v1.16.2 // ЕДИНЫЙ БОРТ 2.1</span>
             </div>
           </div>
 
@@ -6495,7 +6524,50 @@ function injectUiStyles() {
       padding: 12px;
     }
     .s13-slider-row { display: flex; flex-direction: column; gap: 4px; }
-    .s13-slider-row input[type="range"] { width: 100%; accent-color: #2ee6c5; cursor: pointer; }
+    .s13-slider-row input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, rgba(46, 230, 197, 0.45), rgba(86, 240, 255, 0.2));
+      outline: none;
+      cursor: pointer;
+    }
+    .s13-slider-row input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #2ee6c5;
+      border: 2px solid #e6fffa;
+      box-shadow: 0 0 12px rgba(46, 230, 197, 0.85);
+      cursor: pointer;
+    }
+    .s13-mode-dock .s13-pill-btn, .s13-mode-dock .tts-toggle-btn {
+      border-radius: 999px;
+      padding: 5px 11px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .s13-mode-dock .s13-pill-btn.hands-on,
+    .s13-mode-dock .s13-pill-btn.hands-free-on,
+    .s13-mode-dock .s13-pill-btn.tg-on,
+    .s13-mode-dock .tts-toggle-btn.active {
+      border-color: rgba(46, 230, 197, 0.85);
+      background: linear-gradient(135deg, rgba(46, 230, 197, 0.24), rgba(0, 240, 255, 0.14));
+      color: #c8fff4;
+      box-shadow: 0 0 14px rgba(46, 230, 197, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+    .s13-mode-dock .s13-pill-btn.shadow-on {
+      border-color: rgba(168, 85, 247, 0.92);
+      background: linear-gradient(135deg, rgba(168, 85, 247, 0.34), rgba(139, 92, 246, 0.18));
+      color: #f3e8ff;
+      box-shadow: 0 0 16px rgba(168, 85, 247, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+    .s13-prog-fill {
+      box-shadow: 0 0 12px rgba(46, 230, 197, 0.65);
+    }
     .s13-val { color: #56f0ff; font-variant-numeric: tabular-nums; }
     .s13-btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
     .s13-action-btn {
@@ -8017,21 +8089,14 @@ function startLiveWaveform(stream) {
   const source = state.audioCtx.createMediaStreamSource(stream);
   state.analyser = state.audioCtx.createAnalyser();
   state.analyser.fftSize = 256;
-  state.analyser.smoothingTimeConstant = 0.82;
+  state.analyser.smoothingTimeConstant = 0.78;
   source.connect(state.analyser);
 
   const timeData = new Uint8Array(state.analyser.fftSize);
-  let smoothAmp = 0.08;
+  const freqData = new Uint8Array(state.analyser.frequencyBinCount);
+  const barCount = 45; // нечётное — симметрия относительно центра
+  const smoothBars = new Float32Array(barCount).fill(0.08);
   let phase = 0;
-
-  const halfSteps = 44;
-  const pulseTrail = new Float32Array(halfSteps).fill(0.08);
-
-  const layers = [
-    { freq: 4.2, speed: 1.0,  ampMul: 1.0,  width: 2.2, alpha: 0.96, cMid: "#00f0ff", cEdge: "#2ee6c5", glow: "#00f0ff" },
-    { freq: 6.0, speed: 1.35, ampMul: 0.68, width: 1.5, alpha: 0.72, cMid: "#ff2a85", cEdge: "#8a5cf6", glow: "#ff2a85" },
-    { freq: 2.6, speed: 0.7,  ampMul: 0.45, width: 1.1, alpha: 0.5,  cMid: "#56f0ff", cEdge: "#00f0ff", glow: "#56f0ff" },
-  ];
 
   const render = () => {
     const dpr = window.devicePixelRatio || 1;
@@ -8045,98 +8110,68 @@ function startLiveWaveform(stream) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    let targetAmp = 0.14;
+    let rms = 0.08;
     if (state.analyser && state.isRecording) {
       state.analyser.getByteTimeDomainData(timeData);
+      state.analyser.getByteFrequencyData(freqData);
       let sumSq = 0;
       for (let i = 0; i < timeData.length; i++) {
         const v = (timeData[i] - 128) / 128;
         sumSq += v * v;
       }
-      const rms = Math.sqrt(sumSq / timeData.length);
-      targetAmp = Math.min(1.0, 0.09 + rms * 5.8);
+      rms = Math.min(1.0, Math.sqrt(sumSq / timeData.length) * 5.2);
     } else if (state.isTranscribing) {
-      targetAmp = 0.34 + 0.16 * Math.sin(performance.now() * 0.008);
+      rms = 0.42 + 0.18 * Math.sin(performance.now() * 0.008);
     }
+    phase += state.isRecording ? 0.14 : 0.18;
 
-    const lerp = targetAmp > smoothAmp ? 0.3 : 0.12;
-    smoothAmp += (targetAmp - smoothAmp) * lerp;
-
-    for (let i = halfSteps - 1; i > 0; i--) {
-      pulseTrail[i] = pulseTrail[i - 1] * 0.975;
-    }
-    pulseTrail[0] = smoothAmp;
-    phase += state.isRecording ? 0.11 + smoothAmp * 0.08 : 0.15;
-
-    const midX = w / 2;
     const midY = h / 2;
-    const maxH = h * 0.45;
+    const midIdx = (barCount - 1) / 2;
+    const stepX = w / barCount;
+    const barW = Math.max(2, Math.min(3.5, stepX * 0.52));
+    const maxBarH = h * 0.86;
+
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0.0, "rgba(46, 230, 197, 0.25)");
+    grad.addColorStop(0.25, "#2ee6c5");
+    grad.addColorStop(0.5, state.isTranscribing ? "#a855f7" : "#56f0ff");
+    grad.addColorStop(0.75, "#2ee6c5");
+    grad.addColorStop(1.0, "rgba(46, 230, 197, 0.25)");
 
     ctx.save();
-    ctx.strokeStyle = "rgba(46, 230, 197, 0.16)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, midY);
-    ctx.lineTo(w, midY);
-    ctx.stroke();
+    ctx.fillStyle = grad;
+    ctx.shadowColor = state.isTranscribing ? "#a855f7" : "#2ee6c5";
+    ctx.shadowBlur = 10;
 
-    const tickStep = Math.max(16, Math.floor(w / 22));
-    ctx.strokeStyle = "rgba(86, 240, 255, 0.14)";
-    for (let dx = tickStep; dx < midX - 8; dx += tickStep) {
-      const th = dx % (tickStep * 2) === 0 ? 4 : 2;
+    for (let i = 0; i < barCount; i++) {
+      const distNorm = Math.abs(i - midIdx) / midIdx; // 0 в центре, 1 по краям
+      const envelope = Math.pow(1 - distNorm * 0.88, 1.35);
+      let energy = 0.09;
+      if (state.analyser && state.isRecording) {
+        const bin = Math.min(freqData.length - 1, Math.floor(distNorm * 28) + 2);
+        const fVal = (freqData[bin] || 0) / 255;
+        const ripple = 0.55 + 0.45 * Math.abs(Math.sin(i * 0.55 - phase));
+        energy = Math.min(1.0, (0.08 + rms * 0.72 + fVal * 0.65) * envelope * ripple);
+      } else {
+        const wave = 0.3 + 0.7 * Math.abs(Math.sin(i * 0.45 - phase));
+        energy = Math.min(1.0, rms * envelope * wave);
+      }
+      const lerp = energy > smoothBars[i] ? 0.38 : 0.16;
+      smoothBars[i] += (energy - smoothBars[i]) * lerp;
+
+      const bh = Math.max(3, smoothBars[i] * maxBarH);
+      const x = i * stepX + (stepX - barW) / 2;
+      const y = midY - bh / 2;
+      const r = barW / 2;
+
       ctx.beginPath();
-      ctx.moveTo(midX - dx, midY - th);
-      ctx.lineTo(midX - dx, midY + th);
-      ctx.moveTo(midX + dx, midY - th);
-      ctx.lineTo(midX + dx, midY + th);
-      ctx.stroke();
+      if (ctx.roundRect) {
+        ctx.roundRect(x, y, barW, bh, r);
+      } else {
+        ctx.rect(x, y, barW, bh);
+      }
+      ctx.fill();
     }
-    ctx.restore();
-
-    layers.forEach((layer, idx) => {
-      const grad = ctx.createLinearGradient(0, 0, w, 0);
-      grad.addColorStop(0.0, "rgba(0, 240, 255, 0)");
-      grad.addColorStop(0.22, layer.cEdge);
-      grad.addColorStop(0.5, layer.cMid);
-      grad.addColorStop(0.78, layer.cEdge);
-      grad.addColorStop(1.0, "rgba(0, 240, 255, 0)");
-
-      ctx.save();
-      ctx.strokeStyle = grad;
-      ctx.globalAlpha = layer.alpha;
-      ctx.lineWidth = layer.width;
-      ctx.lineCap = "round";
-      ctx.shadowColor = layer.glow;
-      ctx.shadowBlur = idx === 0 ? 14 : 8;
-
-      [-1, 1].forEach((dir) => {
-        ctx.beginPath();
-        for (let i = 0; i < halfSteps; i++) {
-          const t = i / (halfSteps - 1);
-          const x = midX + dir * t * (midX - 2);
-          const edgeFade = Math.pow(1 - t, 1.35);
-          const trailAmp = pulseTrail[i];
-          const carrier = Math.sin(t * Math.PI * layer.freq - phase * layer.speed + idx * 1.1);
-          const harmonic = Math.sin(t * Math.PI * (layer.freq * 1.8) - phase * layer.speed * 1.4);
-          const y = midY + (carrier * 0.72 + harmonic * 0.28) * edgeFade * maxH * trailAmp * layer.ampMul;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-      });
-      ctx.restore();
-    });
-
-    const coreR = 2.8 + smoothAmp * 4.2;
-    const coreGrad = ctx.createRadialGradient(midX, midY, 0.5, midX, midY, coreR * 2.6);
-    coreGrad.addColorStop(0, "#ffffff");
-    coreGrad.addColorStop(0.4, state.isTranscribing ? "#8a5cf6" : "#00f0ff");
-    coreGrad.addColorStop(1, "rgba(0, 240, 255, 0)");
-    ctx.save();
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(midX, midY, coreR * 2.6, 0, Math.PI * 2);
-    ctx.fill();
     ctx.restore();
 
     if (state.isRecording || state.isTranscribing) {
@@ -8883,7 +8918,7 @@ function mountPhotoTab() {
 
         <div class="s13-field">
           <div class="s13-label">
-            <label for="photoPromptInput">Что нарисовать (по-русски)</label>
+            <label for="photoPromptInput">Промпт (RU / EN — автоопределение)</label>
             <button type="button" id="btnPhotoMic" class="s13-mic-inline-btn" title="Надиктовать промпт голосом (локальный Whisper CPU, без автозапуска)">🎤 Надиктовать</button>
           </div>
           <textarea id="photoPromptInput" class="s13-textarea" style="min-height:110px;" placeholder="Опиши идею своими словами или нажми 🎤..."></textarea>
@@ -8892,9 +8927,9 @@ function mountPhotoTab() {
         <div class="s13-field">
           <label class="s13-label" for="photoSizeSelect">Формат картинки</label>
           <select id="photoSizeSelect" class="s13-select">
-            <option value="1024x1024">Квадрат (1:1)</option>
-            <option value="1280x720">Широкий экран (16:9)</option>
-            <option value="768x1024">Вертикальный (3:4)</option>
+            <option value="1024x1024">Квадрат (1:1 • 1024×1024)</option>
+            <option value="1280x720">Широкий (16:9 • 1280×720)</option>
+            <option value="768x1024">Вертикальный (3:4 • 768×1024)</option>
           </select>
         </div>
 
@@ -9116,7 +9151,7 @@ function mountVideoTab() {
 
         <div class="s13-field">
           <div class="s13-label">
-            <label for="videoPromptInput">Сцена для видео (по-русски)</label>
+            <label for="videoPromptInput">Сцена для видео (RU / EN — авто)</label>
             <button type="button" id="btnVideoMic" class="s13-mic-inline-btn" title="Надиктовать сцену голосом (локальный Whisper CPU, без автозапуска)">🎤 Надиктовать</button>
           </div>
           <textarea id="videoPromptInput" class="s13-textarea" style="min-height:110px;" placeholder="Опиши движение, камеру и сцену или нажми 🎤..."></textarea>
@@ -10651,12 +10686,13 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
-  background: var(--glass-panel);
-  backdrop-filter: blur(var(--glass-blur));
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-panel);
-  padding: 8px 10px;
+  background: rgba(11, 16, 26, 0.84);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(46, 230, 197, 0.22);
+  border-radius: 26px;
+  padding: 8px 12px 8px 10px;
   min-height: 58px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   transition: border-color 0.2s ease, box-shadow 0.25s ease;
 }
 .composer:focus-within {
