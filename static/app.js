@@ -140,7 +140,7 @@ function setComposerHint(text) {
 
 function defaultIdleHint() {
   const earsLabel = state.sttMode === "google" ? "СЛУХ: ОНЛАЙН (GOOGLE)" : "СЛУХ: ЛОКАЛЬНЫЙ (WHISPER)";
-  return `СВЕРХ-13 // ${earsLabel} // НАЖМИ НА ВОЛНУ, ЧТОБЫ ГОВОРИТЬ`;
+  return `${earsLabel} • ENTER — ОТПРАВИТЬ`;
 }
 
 function injectUiStyles() {
@@ -813,7 +813,11 @@ function applyUiZoom(val) {
   localStorage.setItem("super13_ui_zoom", String(z));
   const slider = el("uiZoomSlider");
   const lbl = el("uiZoomVal");
-  if (slider) slider.value = String(z);
+  if (slider) {
+    slider.value = String(z);
+    const pct = ((z - 1.0) / 0.75) * 100;
+    slider.style.background = `linear-gradient(90deg, var(--accent-main) 0%, var(--accent-main) ${pct}%, #141D2E ${pct}%, #141D2E 100%)`;
+  }
   if (lbl) lbl.textContent = `${Math.round(z * 100)}%`;
   const sel = el("uiZoomSelect");
   if (sel) sel.value = String(z);
@@ -828,8 +832,13 @@ function applyUiTheme(themeName) {
   state.uiTheme = t;
   document.documentElement.dataset.theme = t;
   localStorage.setItem("super13_ui_theme", t);
+  const tagMap = { crysis: "NANOSUIT HUD", cyberpunk: "NETRUNNER 2077", newvegas: "PIP-BOY 2099" };
+  const tagEl = el("s13ActiveThemeTag");
+  if (tagEl) tagEl.textContent = tagMap[t] || "NANOSUIT HUD";
   document.querySelectorAll(".s13-theme-card").forEach((c) => {
-    c.classList.toggle("active", c.dataset.themeOpt === t);
+    const isCur = c.dataset.themeOpt === t;
+    c.classList.toggle("active", isCur);
+    c.setAttribute("aria-checked", String(isCur));
   });
 }
 
@@ -1010,9 +1019,9 @@ function mountHeaderControls() {
   const settingsBtn = document.createElement("button");
   settingsBtn.type = "button";
   settingsBtn.id = "openSettingsBtn";
-  settingsBtn.className = "s13-pill-btn";
-  settingsBtn.textContent = "⚙ Настройки";
-  settingsBtn.title = "Настройки голоса, микшера и ушей (STT)";
+  settingsBtn.className = "s13-util-btn";
+  settingsBtn.innerHTML = '<span class="material-symbols-outlined s13-ico">settings</span><span>Настройки</span>';
+  settingsBtn.title = "Настройки комплекса";
   settingsBtn.onclick = () => openSettingsModal();
 
   const handsToggleBtn = document.createElement("button");
@@ -1027,7 +1036,7 @@ function mountHeaderControls() {
   handsPanelBtn.type = "button";
   handsPanelBtn.id = "handsPanelBtn";
   handsPanelBtn.className = "s13-pill-btn";
-  handsPanelBtn.textContent = "📋";
+  handsPanelBtn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">assignment</span><span>0</span>';
   handsPanelBtn.title = "Пульт действий «Руки» и короткий лог выполненных операций";
   handsPanelBtn.onclick = openHandsModal;
 
@@ -1041,9 +1050,9 @@ function mountHeaderControls() {
   const sleepBtn = document.createElement("button");
   sleepBtn.type = "button";
   sleepBtn.id = "zeroSleepBtn";
-  sleepBtn.className = "s13-pill-btn zero-sleep-btn";
-  sleepBtn.textContent = "💤 Сон";
-  sleepBtn.title = "Зеро 2.0: мгновенно выгрузить LLM, ComfyUI и Whisper из RAM/VRAM";
+  sleepBtn.className = "s13-util-btn zero-sleep-btn";
+  sleepBtn.innerHTML = '<span class="material-symbols-outlined s13-ico">bedtime</span><span>Сон</span>';
+  sleepBtn.title = "Зеро 2.5: мгновенно выгрузить LLM, ComfyUI и Whisper из RAM/VRAM";
   sleepBtn.onclick = triggerZeroSleep;
 
   const tgToggleBtn = document.createElement("button");
@@ -1103,10 +1112,10 @@ function updateShadowToggleUI() {
   btn.classList.remove("shadow-on", "hands-off");
   if (state.shadowMode) {
     btn.classList.add("shadow-on");
-    btn.textContent = "🕶 Тень: ВКЛ";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">visibility_off</span><span>Тень</span>';
   } else {
     btn.classList.add("hands-off");
-    btn.textContent = "🕶 Тень";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">visibility_off</span><span>Тень</span>';
   }
 }
 
@@ -1126,11 +1135,11 @@ function updateEarsToggleUI() {
   btn.classList.remove("ears-google", "ears-local");
   if (state.sttMode === "google") {
     btn.classList.add("ears-google");
-    btn.textContent = "🎤 Слух: Онлайн";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">mic</span><span>Слух • Гугл</span>';
     btn.title = "Сейчас: быстрый онлайн-слух (Google). Нажми, чтобы переключить на Локальный (точнее, без интернета)";
   } else {
     btn.classList.add("ears-local");
-    btn.textContent = "🎤 Слух: Локальный";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">mic</span><span>Слух</span>';
     btn.title = `Сейчас: локальный слух (Whisper ${state.sttModelName}, CPU, 0 МБ VRAM). Нажми, чтобы переключить на Онлайн (Google)`;
   }
 }
@@ -1141,12 +1150,12 @@ function updateTtsToggleUI(isSpeaking = false) {
   btn.classList.remove("active", "speaking");
   if (isSpeaking) {
     btn.classList.add("speaking");
-    btn.textContent = "■ Стоп";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">stop</span><span>Стоп</span>';
   } else if (state.ttsEnabled) {
     btn.classList.add("active");
-    btn.textContent = "🔊 Голос: ВКЛ";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">volume_up</span><span>Голос</span>';
   } else {
-    btn.textContent = "🔇 Голос";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">volume_off</span><span>Голос</span>';
   }
 }
 
@@ -1156,59 +1165,83 @@ function mountSettingsModal() {
   backdrop.id = "s13SettingsModal";
   backdrop.className = "s13-modal-backdrop hidden";
   backdrop.innerHTML = `
-    <div class="s13-modal" role="dialog" aria-modal="true">
-      <div class="s13-modal-head">
-        <span class="s13-modal-title">⚙ Настройки // Бортовой комплекс «Сверх-13»</span>
-        <button type="button" id="closeSettingsBtn" class="s13-modal-close">✕</button>
-      </div>
-      <div class="s13-modal-body">
-        <div class="s13-modal-nav">
-          <button type="button" class="s13-nav-btn active" data-stab="interface">00 // Интерфейс</button>
-          <button type="button" class="s13-nav-btn" data-stab="audio">01 // Аудио</button>
-          <button type="button" class="s13-nav-btn" data-stab="ears">02 // Слух (Микрофон)</button>
-          <button type="button" class="s13-nav-btn" data-stab="apps">03 // Приложения</button>
-          <button type="button" class="s13-nav-btn" data-stab="telegram">04 // Telegram</button>
-        </div>
+    <div class="s13-modal s13-stitch-settings" role="dialog" aria-modal="true">
+      <span class="hud-bracket-tl s13-mod-br" aria-hidden="true"></span>
+      <span class="hud-bracket-tr s13-mod-br" aria-hidden="true"></span>
+      <span class="hud-bracket-bl s13-mod-br" aria-hidden="true"></span>
+      <span class="hud-bracket-br s13-mod-br" aria-hidden="true"></span>
 
+      <!-- 1. Sticky Header -->
+      <div class="s13-modal-head">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="material-symbols-outlined s13-ico" style="color:var(--accent-main);">settings</span>
+          <span class="s13-modal-title">Настройки комплекса</span>
+        </div>
+        <button type="button" id="closeSettingsBtn" class="s13-modal-close" aria-label="Закрыть">
+          <span class="material-symbols-outlined s13-ico">close</span>
+        </button>
+      </div>
+
+      <!-- 2. Horizontal Tab Bar (Stitch settings.html 1-to-1) -->
+      <nav class="s13-modal-tabs" role="tablist">
+        <button type="button" class="s13-nav-btn active" data-stab="interface">Интерфейс</button>
+        <button type="button" class="s13-nav-btn" data-stab="audio">Аудио</button>
+        <button type="button" class="s13-nav-btn" data-stab="ears">Слух</button>
+        <button type="button" class="s13-nav-btn" data-stab="apps">Приложения</button>
+        <button type="button" class="s13-nav-btn" data-stab="telegram">Telegram</button>
+      </nav>
+
+      <!-- 3. Scrollable Tab Panes -->
+      <div class="s13-modal-content">
+        <!-- TAB: ИНТЕРФЕЙС -->
         <div id="settingsPaneInterface" class="s13-modal-pane">
           <div class="s13-field">
-            <label class="s13-label">Тема оформления (переключение на лету)</label>
-            <div class="s13-theme-grid">
-              <button type="button" class="s13-theme-card" data-theme-opt="crysis">
+            <div class="s13-label">
+              <span>ТЕМА ОФОРМЛЕНИЯ</span>
+              <span id="s13ActiveThemeTag" class="s13-val">NANOSUIT HUD</span>
+            </div>
+            <div class="s13-theme-grid" role="radiogroup">
+              <button type="button" role="radio" aria-checked="true" class="s13-theme-card active" data-theme-opt="crysis">
                 <div class="s13-theme-preview">
-                  <span class="s13-tp-orb"></span>
-                  <span class="s13-tp-bars"><i></i><i></i><i></i></span>
+                  <div class="s13-tp-top"><span class="tp-bar-accent"></span><span class="tp-dot-accent"></span></div>
+                  <div class="s13-tp-mid"><span class="s13-tp-orb"></span><span class="s13-tp-bars"><i></i><i></i></span></div>
                 </div>
-                <span class="s13-theme-name">Кризис</span>
-                <span class="s13-theme-sub">NANOSUIT HUD</span>
+                <div class="s13-tp-foot">
+                  <span class="s13-theme-name">Кризис</span>
+                  <span class="s13-tp-check">●</span>
+                </div>
               </button>
-              <button type="button" class="s13-theme-card" data-theme-opt="cyberpunk">
+
+              <button type="button" role="radio" aria-checked="false" class="s13-theme-card" data-theme-opt="cyberpunk">
                 <div class="s13-theme-preview">
-                  <span class="s13-tp-orb"></span>
-                  <span class="s13-tp-bars"><i></i><i></i><i></i></span>
+                  <div class="s13-tp-top"><span class="tp-bar-accent"></span><span class="tp-dot-accent"></span></div>
+                  <div class="s13-tp-mid"><span class="s13-tp-orb"></span><span class="s13-tp-bars"><i></i><i></i></span></div>
                 </div>
-                <span class="s13-theme-name">Киберпанк</span>
-                <span class="s13-theme-sub">NETRUNNER 2077</span>
+                <div class="s13-tp-foot">
+                  <span class="s13-theme-name">Киберпанк</span>
+                  <span class="s13-tp-check">●</span>
+                </div>
               </button>
-              <button type="button" class="s13-theme-card" data-theme-opt="newvegas">
+
+              <button type="button" role="radio" aria-checked="false" class="s13-theme-card" data-theme-opt="newvegas">
                 <div class="s13-theme-preview">
-                  <span class="s13-tp-orb"></span>
-                  <span class="s13-tp-bars"><i></i><i></i><i></i></span>
+                  <div class="s13-tp-top"><span class="tp-bar-accent"></span><span class="tp-dot-accent"></span></div>
+                  <div class="s13-tp-mid"><span class="s13-tp-orb"></span><span class="s13-tp-bars"><i></i><i></i></span></div>
                 </div>
-                <span class="s13-theme-name">Нью-Вегас</span>
-                <span class="s13-theme-sub">PIP-BOY 2099</span>
+                <div class="s13-tp-foot">
+                  <span class="s13-theme-name">Нью-Вегас</span>
+                  <span class="s13-tp-check">●</span>
+                </div>
               </button>
             </div>
           </div>
 
-          <div class="s13-field">
+          <div class="s13-zoom-box">
             <div class="s13-label">
-              <span>Масштаб интерфейса (--s13-zoom)</span>
+              <span>Масштаб интерфейса <span style="opacity:0.65;">(--s13-zoom)</span></span>
               <span id="uiZoomVal" class="s13-val">135%</span>
             </div>
-            <div class="s13-slider-row">
-              <input id="uiZoomSlider" type="range" min="1.00" max="1.75" step="0.05" value="1.35" />
-            </div>
+            <input id="uiZoomSlider" type="range" class="hud-slider" min="1.00" max="1.75" step="0.05" value="1.35" />
             <div class="s13-zoom-pills">
               <button type="button" class="s13-zoom-pill" data-zoom="1">100%</button>
               <button type="button" class="s13-zoom-pill" data-zoom="1.25">125%</button>
@@ -1218,28 +1251,46 @@ function mountSettingsModal() {
             </div>
           </div>
 
-          <div class="s13-field">
-            <label class="s13-check-row">
-              <input type="checkbox" id="prefHexBgCheck" checked />
-              <span>Фоновая гексагональная сетка (Crysis mesh)</span>
-            </label>
-            <label class="s13-check-row">
-              <input type="checkbox" id="prefCoreAnimCheck" checked />
-              <span>Анимация ядра «БОРТ 13.0»</span>
-            </label>
-            <label class="s13-check-row">
-              <input type="checkbox" id="prefShadowDefaultCheck" />
-              <span>Запускать в режиме «Тень» по умолчанию (фиолетовый)</span>
-            </label>
+          <!-- Tactile HUD Switches (Stitch settings.html 1-to-1) -->
+          <div class="s13-switch-list">
+            <div class="s13-switch-row">
+              <div class="s13-switch-label">
+                <span class="material-symbols-outlined s13-ico" style="color:var(--accent-main);">hexagon</span>
+                <span>Фоновая гексагональная сетка</span>
+              </div>
+              <button type="button" id="prefHexBgSwitch" role="switch" aria-checked="true" class="hud-switch on">
+                <span class="switch-knob"></span>
+              </button>
+            </div>
+
+            <div class="s13-switch-row">
+              <div class="s13-switch-label">
+                <span class="material-symbols-outlined s13-ico" style="color:var(--accent-main);">motion_photos_on</span>
+                <span>Анимация ядра</span>
+              </div>
+              <button type="button" id="prefCoreAnimSwitch" role="switch" aria-checked="true" class="hud-switch on">
+                <span class="switch-knob"></span>
+              </button>
+            </div>
+
+            <div class="s13-switch-row violet">
+              <div class="s13-switch-label">
+                <span class="material-symbols-outlined s13-ico" style="color:#A855F7;">visibility_off</span>
+                <span>Режим Тень по умолчанию</span>
+              </div>
+              <button type="button" id="prefShadowDefaultSwitch" role="switch" aria-checked="false" class="hud-switch violet">
+                <span class="switch-knob"></span>
+              </button>
+            </div>
           </div>
         </div>
 
+        <!-- TAB: АУДИО -->
         <div id="settingsPaneAudio" class="s13-modal-pane hidden">
           <div class="s13-field">
             <label class="s13-label" for="ttsVoiceSelect">Диктор (озвучка ответов)</label>
             <select id="ttsVoiceSelect" class="s13-select"></select>
           </div>
-
           <div class="s13-field">
             <label class="s13-label" for="ttsPresetSelect">Профиль звучания (Web Audio API, 0 МБ VRAM)</label>
             <select id="ttsPresetSelect" class="s13-select">
@@ -1251,7 +1302,6 @@ function mountSettingsModal() {
               <option value="custom">Свой (микшер)</option>
             </select>
           </div>
-
           <div class="s13-slider-grid">
             <div class="s13-slider-row">
               <div class="s13-label"><span>Темп речи</span><span id="valRate" class="s13-val">0.98x</span></div>
@@ -1270,18 +1320,7 @@ function mountSettingsModal() {
               <input id="mixMetal" type="range" min="0" max="100" step="5" value="0" />
             </div>
           </div>
-
-          <div class="s13-field">
-            <label class="s13-label" for="uiZoomSelect">Масштаб интерфейса</label>
-            <select id="uiZoomSelect" class="s13-select">
-              <option value="1">100% (Компактный)</option>
-              <option value="1.25">125% (Стандарт)</option>
-              <option value="1.35">135% (Оптимальный)</option>
-              <option value="1.5">150% (Крупный)</option>
-              <option value="1.75">175% (Максимальный)</option>
-            </select>
-          </div>
-
+          <select id="uiZoomSelect" class="hidden"><option value="1">100%</option><option value="1.25">125%</option><option value="1.35">135%</option><option value="1.5">150%</option><option value="1.75">175%</option></select>
           <div class="s13-btn-row">
             <button type="button" id="btnTestVoice" class="s13-action-btn">▶ Тест голоса</button>
             <button type="button" id="btnResetAudio" class="s13-action-btn ghost">↺ Оригинал</button>
@@ -1289,6 +1328,7 @@ function mountSettingsModal() {
           </div>
         </div>
 
+        <!-- TAB: СЛУХ -->
         <div id="settingsPaneEars" class="s13-modal-pane hidden">
           <div class="s13-field">
             <label class="s13-label" for="sttModeSelect">Движок распознавания речи</label>
@@ -1297,78 +1337,77 @@ function mountSettingsModal() {
               <option value="local">Локальный (Whisper CPU — точнее, без интернета)</option>
             </select>
           </div>
-
           <label class="s13-check-row">
             <input type="checkbox" id="sttFallbackCheck" />
-            <span>Авторезерв на локальный Whisper, если Google недоступен или вернул пустоту</span>
+            <span>Авторезерв на локальный Whisper, если Google недоступен</span>
           </label>
-
           <div class="s13-field">
-            <label class="s13-label" for="sttVocabInput">
-              <span>Словарь терминов (initial_prompt + автокоррекция)</span>
-            </label>
+            <label class="s13-label" for="sttVocabInput"><span>Словарь терминов</span></label>
             <textarea id="sttVocabInput" class="s13-textarea" placeholder="Сверх-13, Борт, Кварц, Тень..."></textarea>
           </div>
-
           <div class="s13-btn-row">
-            <button type="button" id="btnPreloadWhisper" class="s13-action-btn">⬇ Скачать / прогреть Whisper сейчас</button>
+            <button type="button" id="btnPreloadWhisper" class="s13-action-btn">⬇ Прогреть Whisper</button>
             <button type="button" id="btnResetVocab" class="s13-action-btn ghost">↺ Сбросить словарь</button>
           </div>
-
           <div id="sttStatusBox" class="s13-info-box">
-            <strong>Локальный резерв:</strong> faster-whisper <code>large-v3-turbo</code> • CPU int8 • 0 МБ VRAM.<br/>
-            Нажми «Скачать / прогреть Whisper сейчас», чтобы загрузить модель заранее с живым индикатором.
+            <strong>Локальный резерв:</strong> faster-whisper <code>large-v3-turbo</code> • CPU int8 • 0 МБ VRAM.
           </div>
         </div>
 
+        <!-- TAB: ПРИЛОЖЕНИЯ -->
         <div id="settingsPaneApps" class="s13-modal-pane hidden">
           <div class="s13-info-box">
-            <strong>Приложения по умолчанию («Руки 2.0»):</strong> задай свои программы для голосовых команд («включи музыку», «открой браузер», «включи VPN»). Адресное управление музыкой работает через Windows SMTC (YouTube больше не перехватит Play).
+            <strong>Приложения по умолчанию («Руки 2.0»):</strong> программы для голосовых команд и адресного управления музыкой (Windows SMTC).
           </div>
-          <div class="s13-field">
-            <label class="s13-label" for="defAppMusic">🎵 Музыкальный плеер</label>
-            <input id="defAppMusic" type="text" class="s13-input" placeholder="Яндекс Музыка" />
+          <div class="s13-photo-row2">
+            <div class="s13-field">
+              <label class="s13-label" for="defAppMusic">Музыкальный плеер</label>
+              <input id="defAppMusic" type="text" class="s13-input" placeholder="Яндекс Музыка" />
+            </div>
+            <div class="s13-field">
+              <label class="s13-label" for="defAppBrowser">Браузер</label>
+              <input id="defAppBrowser" type="text" class="s13-input" placeholder="Google Chrome" />
+            </div>
           </div>
-          <div class="s13-field">
-            <label class="s13-label" for="defAppBrowser">🌐 Браузер</label>
-            <input id="defAppBrowser" type="text" class="s13-input" placeholder="Google Chrome" />
-          </div>
-          <div class="s13-field">
-            <label class="s13-label" for="defAppMessenger">💬 Мессенджер</label>
-            <input id="defAppMessenger" type="text" class="s13-input" placeholder="Telegram" />
-          </div>
-          <div class="s13-field">
-            <label class="s13-label" for="defAppVpn">🛡 VPN</label>
-            <input id="defAppVpn" type="text" class="s13-input" placeholder="RedShield VPN" />
+          <div class="s13-photo-row2">
+            <div class="s13-field">
+              <label class="s13-label" for="defAppMessenger">Мессенджер</label>
+              <input id="defAppMessenger" type="text" class="s13-input" placeholder="Telegram" />
+            </div>
+            <div class="s13-field">
+              <label class="s13-label" for="defAppVpn">VPN</label>
+              <input id="defAppVpn" type="text" class="s13-input" placeholder="RedShield VPN" />
+            </div>
           </div>
           <div class="s13-btn-row">
-            <button type="button" id="btnSaveDefaultApps" class="s13-action-btn">💾 Сохранить приложения</button>
+            <button type="button" id="btnSaveDefaultApps" class="s13-action-btn">Сохранить приложения</button>
             <span id="defAppsSaveMsg" style="font-size:11.5px;color:#34d399;align-self:center;"></span>
           </div>
         </div>
 
+        <!-- TAB: TELEGRAM -->
         <div id="settingsPaneTelegram" class="s13-modal-pane hidden">
-          <div id="tgStatusBox" class="s13-info-box">
-            <strong>Статус «Связного»:</strong> проверка...
-          </div>
-          <div class="s13-field">
-            <label class="s13-label" for="tgBotToken">Токен бота (@BotFather) — хранится локально в data/telegram_secret.json</label>
-            <input id="tgBotToken" type="password" class="s13-input" placeholder="123456789:AAH..." autocomplete="off" />
-          </div>
-          <div class="s13-field">
-            <label class="s13-label" for="tgOwnerId">Твой Telegram User ID (owner_user_id — доступ строго 1 человеку)</label>
-            <input id="tgOwnerId" type="text" class="s13-input" placeholder="Например: 123456789 (узнать у @userinfobot)" />
+          <div id="tgStatusBox" class="s13-info-box"><strong>Статус «Связного»:</strong> проверка...</div>
+          <div class="s13-photo-row2">
+            <div class="s13-field">
+              <label class="s13-label" for="tgBotToken">Токен бота (@BotFather)</label>
+              <input id="tgBotToken" type="password" class="s13-input" placeholder="123456789:AAH..." autocomplete="off" />
+            </div>
+            <div class="s13-field">
+              <label class="s13-label" for="tgOwnerId">Твой User ID (owner_user_id)</label>
+              <input id="tgOwnerId" type="text" class="s13-input" placeholder="123456789" />
+            </div>
           </div>
           <label class="s13-check-row">
             <input type="checkbox" id="tgAutoMediaCheck" checked />
-            <span>Автоматически присылать готовые фото/видео из «Синта» в Telegram</span>
+            <span>Автоотправка готовых фото/видео из «Синта» в Telegram</span>
           </label>
-          <details style="margin-top:2px;">
-            <summary style="cursor:pointer;font-size:11.5px;color:#82a0b8;user-select:none;">⚙ Контур Б: Аккаунт (опциональный Telethon + Premium transcribeAudio)</summary>
+          <details>
+            <summary style="cursor:pointer;font-size:11.5px;color:#82a0b8;user-select:none;">Контур Б: Аккаунт (опциональный Telethon + Premium)</summary>
             <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
               <div class="s13-photo-row2">
                 <div class="s13-field">
-                  <label class="s13-label" for="tgApiId">API ID (my.telegram.org)</label>
+                  <label class="s13-label" for="tgApiId">API ID</label>
                   <input id="tgApiId" type="text" class="s13-input" placeholder="12345678" />
                 </div>
                 <div class="s13-field">
@@ -1377,22 +1416,27 @@ function mountSettingsModal() {
                 </div>
               </div>
               <div class="s13-field">
-                <label class="s13-label" for="tgPhone">Телефон (опционально)</label>
+                <label class="s13-label" for="tgPhone">Телефон</label>
                 <input id="tgPhone" type="text" class="s13-input" placeholder="+7..." />
               </div>
             </div>
           </details>
           <div class="s13-btn-row">
-            <button type="button" id="btnSaveTelegram" class="s13-action-btn">💾 Сохранить</button>
-            <button type="button" id="btnTestTelegram" class="s13-action-btn ghost">🧪 Проверить связь</button>
+            <button type="button" id="btnSaveTelegram" class="s13-action-btn">Сохранить</button>
+            <button type="button" id="btnTestTelegram" class="s13-action-btn ghost">Проверить связь</button>
             <button type="button" id="btnToggleTelegramModal" class="s13-action-btn ghost">Включить Telegram</button>
           </div>
           <div id="tgSaveMsg" style="font-size:11.5px;color:#34d399;min-height:16px;"></div>
         </div>
       </div>
+
+      <!-- 4. Sticky Footer (Stitch settings.html 1-to-1) -->
       <div class="s13-modal-foot">
-        <span class="s13-foot-hint">Esc — закрыть • Все изменения применяются сразу</span>
-        <button type="button" id="btnCloseSettingsDone" class="s13-action-btn btn-save-shimmer">✓ Сохранить</button>
+        <span class="s13-foot-hint">Esc — закрыть</span>
+        <button type="button" id="btnCloseSettingsDone" class="s13-save-primary btn-save-shimmer">
+          <span class="material-symbols-outlined s13-ico">check</span>
+          <span>Сохранить</span>
+        </button>
       </div>
     </div>
   `;
@@ -1400,6 +1444,7 @@ function mountSettingsModal() {
 
   backdrop.onclick = (e) => { if (e.target === backdrop) closeSettingsModal(); };
   el("closeSettingsBtn").onclick = closeSettingsModal;
+  el("btnCloseSettingsDone").onclick = closeSettingsModal;
 
   backdrop.querySelectorAll(".s13-nav-btn").forEach((btn) => {
     btn.onclick = () => {
@@ -1408,10 +1453,6 @@ function mountSettingsModal() {
     };
   });
 
-  el("uiZoomSelect").value = localStorage.getItem("super13_ui_zoom") || "1.35";
-  el("uiZoomSelect").onchange = (e) => applyUiZoom(e.target.value);
-
-  el("btnCloseSettingsDone").onclick = closeSettingsModal;
   backdrop.querySelectorAll(".s13-theme-card").forEach((card) => {
     card.onclick = () => {
       if (state.shadowMode) {
@@ -1424,23 +1465,33 @@ function mountSettingsModal() {
       applyUiTheme(card.dataset.themeOpt);
     };
   });
+
   el("uiZoomSlider").oninput = (e) => applyUiZoom(e.target.value);
   backdrop.querySelectorAll(".s13-zoom-pill").forEach((pill) => {
     pill.onclick = () => applyUiZoom(pill.dataset.zoom);
   });
-  el("prefHexBgCheck").onchange = (e) => {
-    state.hexBgEnabled = e.target.checked;
+
+  const syncSwitchEl = (btn, val) => {
+    if (!btn) return;
+    btn.setAttribute("aria-checked", String(Boolean(val)));
+    btn.classList.toggle("on", Boolean(val));
+  };
+  el("prefHexBgSwitch").onclick = () => {
+    state.hexBgEnabled = !state.hexBgEnabled;
     localStorage.setItem("super13_hex_bg", state.hexBgEnabled ? "1" : "0");
+    syncSwitchEl(el("prefHexBgSwitch"), state.hexBgEnabled);
     applyInterfacePrefs();
   };
-  el("prefCoreAnimCheck").onchange = (e) => {
-    state.coreAnimEnabled = e.target.checked;
+  el("prefCoreAnimSwitch").onclick = () => {
+    state.coreAnimEnabled = !state.coreAnimEnabled;
     localStorage.setItem("super13_core_anim", state.coreAnimEnabled ? "1" : "0");
+    syncSwitchEl(el("prefCoreAnimSwitch"), state.coreAnimEnabled);
     applyInterfacePrefs();
   };
-  el("prefShadowDefaultCheck").onchange = (e) => {
-    state.shadowDefault = e.target.checked;
+  el("prefShadowDefaultSwitch").onclick = () => {
+    state.shadowDefault = !state.shadowDefault;
     localStorage.setItem("super13_shadow_default", state.shadowDefault ? "1" : "0");
+    syncSwitchEl(el("prefShadowDefaultSwitch"), state.shadowDefault);
   };
 
   el("ttsVoiceSelect").onchange = (e) => {
@@ -1451,7 +1502,6 @@ function mountSettingsModal() {
       enqueueTts("Голосовой профиль обновлён. На связи.", true, true);
     }
   };
-
   el("ttsPresetSelect").onchange = (e) => {
     const val = e.target.value;
     state.ttsPreset = val;
@@ -1463,7 +1513,6 @@ function mountSettingsModal() {
     }
     syncSettingsUI();
   };
-
   const bindSlider = (id, key) => {
     el(id).oninput = (e) => {
       state.mixer[key] = parseFloat(e.target.value);
@@ -1482,7 +1531,6 @@ function mountSettingsModal() {
     stopTtsPlayback();
     enqueueTts("Борт на связи. Проверка акустического канала Сверх-13.", true, false);
   };
-
   el("btnResetAudio").onclick = () => {
     state.ttsPreset = "original";
     localStorage.setItem("super13_tts_preset", "original");
@@ -1491,7 +1539,6 @@ function mountSettingsModal() {
     saveMixerState();
     syncSettingsUI();
   };
-
   el("btnCopyMixer").onclick = async () => {
     const txt = `rate=${state.mixer.rate.toFixed(2)}, detune=${state.mixer.detune}, clarity=${state.mixer.clarity.toFixed(1)}, metal=${state.mixer.metal}`;
     try {
@@ -1500,7 +1547,6 @@ function mountSettingsModal() {
       setTimeout(() => { el("btnCopyMixer").textContent = "Копировать цифры"; }, 1400);
     } catch {}
   };
-
   el("sttModeSelect").onchange = (e) => {
     const val = e.target.value;
     if (val === "google" && !SpeechRecognitionAPI) {
@@ -1510,37 +1556,29 @@ function mountSettingsModal() {
     }
     setSttMode(val);
   };
-
   el("sttFallbackCheck").onchange = (e) => {
     state.sttAutoFallback = e.target.checked;
     localStorage.setItem("super13_stt_fallback", state.sttAutoFallback ? "1" : "0");
   };
-
   el("sttVocabInput").oninput = (e) => {
     state.sttVocab = e.target.value;
     localStorage.setItem("super13_stt_vocab", state.sttVocab);
   };
-
   el("btnPreloadWhisper").onclick = async () => {
     const btn = el("btnPreloadWhisper");
     btn.disabled = true;
-    btn.textContent = "⏳ Загрузка запущена...";
+    btn.textContent = "⏳ Загрузка...";
     try {
       await fetch("/api/stt/preload", { method: "POST" });
       await pollSystemProgress();
     } catch {}
-    setTimeout(() => {
-      btn.disabled = false;
-      btn.textContent = "⬇ Скачать / прогреть Whisper сейчас";
-    }, 2000);
+    setTimeout(() => { btn.disabled = false; btn.textContent = "⬇ Прогреть Whisper"; }, 2000);
   };
-
   el("btnResetVocab").onclick = () => {
     state.sttVocab = DEFAULT_STT_VOCAB;
     localStorage.setItem("super13_stt_vocab", state.sttVocab);
     syncSettingsUI();
   };
-
   el("btnSaveDefaultApps").onclick = async () => {
     const msg = el("defAppsSaveMsg");
     if (msg) msg.textContent = "Сохраняю...";
@@ -1559,14 +1597,13 @@ function mountSettingsModal() {
         body: JSON.stringify(payload),
       });
       if (res.ok && msg) {
-        msg.textContent = "✓ Сохранено в config.json";
+        msg.textContent = "✓ Сохранено";
         setTimeout(() => { if (msg) msg.textContent = ""; }, 2200);
       }
     } catch {
-      if (msg) msg.textContent = "Ошибка сохранения";
+      if (msg) msg.textContent = "Ошибка";
     }
   };
-
   el("btnSaveTelegram").onclick = saveTelegramConfig;
   el("btnTestTelegram").onclick = testTelegramConnection;
   el("btnToggleTelegramModal").onclick = toggleTelegramState;
@@ -1616,9 +1653,10 @@ function syncSettingsUI() {
     el("sttVocabInput").value = state.sttVocab;
   }
   applyUiTheme(state.uiTheme);
-  if (el("prefHexBgCheck")) el("prefHexBgCheck").checked = state.hexBgEnabled;
-  if (el("prefCoreAnimCheck")) el("prefCoreAnimCheck").checked = state.coreAnimEnabled;
-  if (el("prefShadowDefaultCheck")) el("prefShadowDefaultCheck").checked = state.shadowDefault;
+  [["prefHexBgSwitch", state.hexBgEnabled], ["prefCoreAnimSwitch", state.coreAnimEnabled], ["prefShadowDefaultSwitch", state.shadowDefault]].forEach(([id, v]) => {
+    const sw = el(id);
+    if (sw) { sw.setAttribute("aria-checked", String(Boolean(v))); sw.classList.toggle("on", Boolean(v)); }
+  });
   applyUiZoom(localStorage.getItem("super13_ui_zoom") || "1.35");
   syncSettingsTabs();
 }
@@ -2533,22 +2571,22 @@ async function checkHealth() {
     const data = await res.json();
     if (data.lm_studio === "online") {
       const models = data.loaded_models || [];
-      badge.className = "status-badge online";
+      badge.className = "tele-pill pill-bracket online";
       if (models.length > 0) {
         const shortName = String(models[0]).split("/").pop();
         const clipped = shortName.length > 26 ? shortName.slice(0, 25) + "…" : shortName;
         badge.textContent = `● ${clipped}`;
         badge.title = `Активная модель в LM Studio: ${models.join(", ")}`;
       } else {
-        badge.textContent = "● LM Studio: спящий режим (автостарт)";
+        badge.textContent = "● LM Studio (сон)";
         badge.title = "Модель выгружена для экономии VRAM — загрузится автоматически при запросе";
       }
     } else {
-      badge.className = "status-badge offline";
-      badge.textContent = "● LM Studio: офлайн (1234)";
+      badge.className = "tele-pill pill-bracket offline";
+      badge.textContent = "● LM Studio (офлайн)";
     }
   } catch {
-    badge.className = "status-badge offline";
+    badge.className = "tele-pill pill-bracket offline";
     badge.textContent = "● Сервер недоступен";
   }
 }
@@ -2838,7 +2876,7 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
     const sendBtn = el("sendBtn");
     if (sendBtn) {
       sendBtn.disabled = false;
-      sendBtn.innerHTML = "Отправить <span>›</span>";
+      sendBtn.innerHTML = '<span class="material-symbols-outlined s13-ico">arrow_upward</span><span>Отправить</span>';
       sendBtn.classList.remove("s13-btn-danger");
     }
     el("runInspectBtn").disabled = false;
@@ -3021,8 +3059,9 @@ function mountPhotoTab() {
           <div id="s13PhotoProgressFill" class="s13-inline-prog"></div>
           <textarea id="photoPromptInput" rows="1" class="s13-synth-input" placeholder="Промпт (RU / EN)... (Enter — нарисовать)"></textarea>
           <span id="s13PhotoProgressBadge" class="s13-inline-badge hidden"><i class="synth-dot-pulse"></i>СИНТЕЗ 0%</span>
-          <button type="button" id="btnGenPhoto" class="s13-synth-draw-btn">✦ Нарисовать</button>
-          <button type="button" id="btnPhotoMic" class="s13-synth-mic-btn" title="Надиктовать промпт голосом (локальный Whisper CPU)">🎤</button>
+          <div class="s13-eq-bars" aria-hidden="true"><span class="eq-bar-1"></span><span class="eq-bar-2"></span><span class="eq-bar-3"></span><span class="eq-bar-4"></span></div>
+          <button type="button" id="btnGenPhoto" class="s13-synth-draw-btn"><span class="material-symbols-outlined s13-ico">auto_awesome</span><span>Нарисовать</span></button>
+          <button type="button" id="btnPhotoMic" class="s13-synth-mic-btn" title="Надиктовать промпт голосом (локальный Whisper CPU)"><span class="material-symbols-outlined s13-ico-mic">mic</span></button>
         </div>
 
         <div id="photoGenStatus" class="s13-synth-status-line">ComfyUI поднимается автоматически по кнопке «Нарисовать», в простое спит.</div>
@@ -3630,16 +3669,16 @@ function updateHandsToggleUI() {
     btn.classList.remove("hands-on", "hands-off");
     if (state.handsEnabled) {
       btn.classList.add("hands-on");
-      btn.textContent = "🦾 Руки: ВКЛ";
+      btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">pan_tool</span><span>Руки</span>';
     } else {
       btn.classList.add("hands-off");
-      btn.textContent = "🦾 Руки";
+      btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">pan_tool</span><span>Руки</span>';
     }
   }
   const panelBtn = el("handsPanelBtn");
   if (panelBtn) {
     const cnt = state.handsLog.length;
-    panelBtn.textContent = cnt > 0 ? `📋 ${cnt}` : "📋";
+    panelBtn.innerHTML = `<span class="material-symbols-outlined s13-ico-sm">assignment</span><span>${cnt}</span>`;
   }
   const stTxt = el("handsModalStateText");
   if (stTxt) {
@@ -3954,10 +3993,10 @@ function updateHandsFreeToggleUI() {
   btn.classList.remove("hands-free-on", "hands-off");
   if (state.handsFreeEnabled) {
     btn.classList.add("hands-free-on");
-    btn.textContent = "👂 Своб. руки: ВКЛ";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">hearing</span><span>Своб. руки</span>';
   } else {
     btn.classList.add("hands-off");
-    btn.textContent = "👂 Своб. руки";
+    btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">hearing</span><span>Своб. руки</span>';
   }
 }
 
@@ -4129,20 +4168,20 @@ function startHandsFreeListener() {
 let _lastPrewarmClientTs = 0;
 
 async function pollSystemMemory() {
-  const meta = document.querySelector(".telemetry-meta");
-  if (!meta) return;
+  const pill = el("ramStatusPill");
+  if (!pill) return;
   try {
     const res = await fetch("/api/system/memory", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
     const pct = Number(data.ram_percent || 0);
     const isHigh = Boolean(data.ram_high) || pct > 85;
-    const cls = isHigh ? "s13-ram-crit" : (pct >= 75 ? "s13-ram-warn" : "");
-    const warnIcon = isHigh ? "⚠ " : "";
-    const ramHtml = `<span class="${cls}">${warnIcon}RAM: ${pct}%</span>`;
-    meta.innerHTML = `VRAM: 20GB • ${ramHtml} • RX 7900 XT`;
-    const highHint = isHigh ? " | ⚠ ОЗУ >85%: фоновые прогревы на паузе, нажми «💤 Сон»" : "";
-    meta.title = `ОЗУ: ${data.ram_used_gb || 0} / ${data.ram_total_gb || 0} ГБ (свободно ${data.ram_free_gb || 0} ГБ) | Whisper: ${data.whisper_loaded ? "в RAM" : "спит"} | ComfyUI: ${data.comfy_running ? "активен" : "спит"}${highHint}`;
+    pill.classList.remove("s13-ram-warn", "s13-ram-crit");
+    if (isHigh) pill.classList.add("s13-ram-crit");
+    else if (pct >= 75) pill.classList.add("s13-ram-warn");
+    pill.textContent = `${isHigh ? "⚠ " : ""}RAM ${pct}%`;
+    const highHint = isHigh ? " | ⚠ ОЗУ >85%: фоновые прогревы на паузе, нажми «Сон»" : "";
+    pill.title = `ОЗУ: ${data.ram_used_gb || 0} / ${data.ram_total_gb || 0} ГБ (свободно ${data.ram_free_gb || 0} ГБ) | Whisper: ${data.whisper_loaded ? "в RAM" : "спит"} | ComfyUI: ${data.comfy_running ? "активен" : "спит"}${highHint}`;
   } catch {}
 }
 
@@ -4175,7 +4214,7 @@ async function triggerZeroSleep() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "💤 Сон";
+      btn.innerHTML = '<span class="material-symbols-outlined s13-ico">bedtime</span><span>Сон</span>';
     }
   }
 }
@@ -4190,10 +4229,10 @@ function applyTelegramState(data) {
     btn.classList.remove("tg-on", "hands-off");
     if (state.telegramEnabled) {
       btn.classList.add("tg-on");
-      btn.textContent = "✈ TG: ВКЛ";
+      btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">send</span><span>TG</span>';
     } else {
       btn.classList.add("hands-off");
-      btn.textContent = "✈ TG";
+      btn.innerHTML = '<span class="material-symbols-outlined s13-ico-sm">send</span><span>TG</span>';
     }
   }
   const modBtn = el("btnToggleTelegramModal");

@@ -1,51 +1,64 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" class="dark" data-theme="crysis">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Сверх-13 — Единый Борт</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Exo+2:wght@600;700;800&family=Spline+Sans+Mono:wght@500;600&family=Ubuntu:wght@400;500;700&display=swap" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@300..600,0..1&display=block" />
   <link rel="stylesheet" href="/static/theme.css" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <div class="app-shell">
+    <!-- Left Collapsible Drawer (224px, Stitch 1-to-1) -->
     <aside id="historyDrawer" class="history-drawer">
       <div class="drawer-header">
-        <span class="drawer-title">История борта</span>
+        <span class="drawer-title">СЕССИИ</span>
         <button id="closeHistoryBtn" class="icon-btn" title="Скрыть панель">✕</button>
       </div>
-      <button id="newChatBtn" class="new-session-btn">+ Новый сеанс</button>
+      <button id="newChatBtn" class="new-session-btn">
+        <span class="material-symbols-outlined s13-ico">add</span>
+        <span>Новый диалог</span>
+      </button>
       <div id="historyList" class="history-list"></div>
     </aside>
 
     <div class="main-area">
+      <!-- Topbar (Single 48px Row, Stitch 1-to-1) -->
       <header class="topbar">
-        <div class="brand-block">
-          <button id="toggleHistoryBtn" class="icon-btn" title="История борта">☰</button>
-          <div>
-            <div class="brand-title">
-              <span id="platformTitle">СВЕРХ-13</span>
-              <span class="version-pill" id="versionPill">1.17.2</span>
-            </div>
-            <div class="brand-sub">Позывной: <strong id="callsignLabel">Борт</strong></div>
+        <div class="topbar-left">
+          <button id="toggleHistoryBtn" class="icon-btn s13-drawer-btn" title="История диалогов">☰</button>
+
+          <div class="brand-pill pill-bracket">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <span id="platformTitle">Сверх-13</span>
+            <span class="brand-sep">|</span>
+            <span class="version-pill" id="versionPill">1.18.0</span>
+            <strong id="callsignLabel" class="hidden">Борт</strong>
           </div>
+
+          <nav class="tabs" aria-label="Разделы">
+            <button class="tab-btn active" data-tab="chat">Чат</button>
+            <button class="tab-btn" data-tab="inspect">Разбор</button>
+            <button class="tab-btn" data-tab="photo">Фото</button>
+            <button class="tab-btn" data-tab="video">Видео</button>
+          </nav>
         </div>
 
-        <nav class="tabs">
-          <button class="tab-btn active" data-tab="chat">Чат</button>
-          <button class="tab-btn" data-tab="inspect">Разбор</button>
-          <button class="tab-btn" data-tab="photo">Фото</button>
-          <button class="tab-btn" data-tab="video">Видео</button>
-        </nav>
-
         <div class="status-cluster">
-          <div class="telemetry-block">
-            <span id="lmStatusBadge" class="status-badge offline">● LM Studio: проверка...</span>
-            <span class="telemetry-meta">VRAM: 20GB • RX 7900 XT</span>
+          <div class="telemetry-row">
+            <span id="lmStatusBadge" class="tele-pill pill-bracket offline">● LM Studio</span>
+            <span id="ramStatusPill" class="tele-pill pill-bracket tele-ram">RAM —%</span>
+            <span class="tele-pill pill-bracket tele-vram" title="AMD Radeon RX 7900 XT • 20GB VRAM">
+              <span class="material-symbols-outlined s13-ico-sm">memory</span>
+              <span>GPU VRAM 20GB</span>
+            </span>
           </div>
-          <button id="roadmapBtn" class="icon-btn" title="Дорожная карта">≡</button>
+          <span class="topbar-divider" aria-hidden="true"></span>
+          <!-- #s13HeaderControls (Сон + Настройки) mounts here -->
+          <button id="roadmapBtn" class="icon-btn" title="Дорожная карта (docs/ROADMAP.md)">≡</button>
         </div>
       </header>
 
@@ -53,9 +66,9 @@
         <div class="role-dock" id="roleBar"></div>
       </section>
 
+      <!-- TAB 1: ЧАТ -->
       <main id="tab-chat" class="tab-panel active">
         <div class="chat-stage">
-          <!-- Изолированный модуль квантового ядра (можно подменить на Canvas/WebGL) -->
           <div id="quantumCoreWrap" class="quantum-core-wrap">
             <div class="quantum-core s13-stitch-core">
               <span class="hud-bracket-tl s13-core-br"></span>
@@ -85,37 +98,42 @@
               <div class="core-label"><span>БОРТ</span><small>13.0</small></div>
             </div>
             <div class="welcome-copy">
-              <h1>СВЕРХ-13 — Бортовой комплекс на связи</h1>
-              <p>Единый <strong id="welcomeCallsign">Борт</strong> на связи. Режим <strong>Тень</strong> (без цензуры) — в док-панели внизу, <strong>Кварц</strong> работает под капотом вкладки «Разбор».</p>
-              <span class="welcome-tech">КВАНТОВЫЙ ИНТЕРФЕЙС // СТАТУС: СОПРЯЖЕНИЕ УСТАНОВЛЕНО // CORE v1.17.1 // STITCH EXACT</span>
+              <h1>Единый <span id="welcomeCallsign">Борт</span> на связи</h1>
+              <p>Локальное ядро активно. Доступны голосовой ввод, разбор кода и управление подсистемами ПК.</p>
             </div>
           </div>
 
           <div id="chatFeed" class="chat-feed"></div>
         </div>
 
+        <!-- Bottom Floating Mode Dock + Composer (Stitch 1-to-1: Input -> Eq -> Send -> Mic on RIGHT) -->
         <form id="chatForm" class="composer-wrap">
           <div class="composer">
-            <button type="button" id="voiceStubBtn" class="voice-pulse-btn" title="Голосовой контур (Глава 2 • v1.5 VOICE)">
-              <span class="voice-bars">
-                <i></i><i></i><i></i><i></i><i></i>
-              </span>
-            </button>
-            <textarea id="chatInput" rows="1" placeholder="Напиши команду или вопрос (Enter — отправить, Shift+Enter — перенос)..."></textarea>
+            <span class="hud-bracket-tl s13-comp-br" aria-hidden="true"></span>
+            <span class="hud-bracket-br s13-comp-br" aria-hidden="true"></span>
+            <textarea id="chatInput" rows="1" placeholder="Команда или вопрос для Ядра «Борт»..."></textarea>
             <div class="s13-eq-bars" aria-hidden="true">
               <span class="eq-bar-1"></span><span class="eq-bar-2"></span><span class="eq-bar-3"></span><span class="eq-bar-4"></span>
             </div>
-            <button type="submit" id="sendBtn" class="send-btn">Отправить <span>›</span></button>
+            <button type="submit" id="sendBtn" class="send-btn">
+              <span class="material-symbols-outlined s13-ico">arrow_upward</span>
+              <span>Отправить</span>
+            </button>
+            <button type="button" id="voiceStubBtn" class="voice-pulse-btn" title="Голосовой ввод (нажми, чтобы говорить)">
+              <span class="material-symbols-outlined s13-ico-mic">mic</span>
+            </button>
           </div>
-          <div class="composer-hint">СВЕРХ-13 // АВТОНОМНЫЙ РЕЖИМ // ОЖИДАНИЕ ВВОДА...</div>
+          <div class="composer-hint"></div>
         </form>
       </main>
 
+      <!-- TAB 2: РАЗБОР -->
       <main id="tab-inspect" class="tab-panel">
         <div class="inspect-grid">
-          <div class="inspect-source s13-inspect-scan"><div class="quartz-scan-beam" aria-hidden="true"></div>
+          <div class="inspect-source s13-inspect-scan">
+            <div class="quartz-scan-beam" aria-hidden="true"></div>
             <div class="panel-head">
-              <span>Материал для разбора (код, лог, текст или скриншот)</span>
+              <span>Объект инспекции (код, лог или скриншот)</span>
               <label class="file-upload-btn">
                 + Прикрепить скрин
                 <input type="file" id="inspectImageInput" accept="image/*" hidden />
@@ -138,22 +156,11 @@
         </div>
       </main>
 
-      <main id="tab-photo" class="tab-panel">
-        <div class="stub-card">
-          <div class="stub-badge">ГЛАВА 5 • v2.0 FULL</div>
-          <h2>Модуль «Синт» — Генерация фото</h2>
-          <p>Контур подготовлен под связку с фоновым <strong>ComfyUI</strong> (<code>G:\AI\StabilityMatrix</code>).</p>
-          <p>Перед рендером модуль <strong>Зеро</strong> автоматически выгрузит LLM из 20 ГБ VRAM RX 7900 XT.</p>
-        </div>
-      </main>
+      <!-- TAB 3: ФОТО (mounted by mountPhotoTab) -->
+      <main id="tab-photo" class="tab-panel"></main>
 
-      <main id="tab-video" class="tab-panel">
-        <div class="stub-card">
-          <div class="stub-badge">ГЛАВА 5 • v2.0 FULL</div>
-          <h2>Модуль «Синт» — Генерация видео</h2>
-          <p>Контур видеогенерации активируется в Главе 5 после подключения очередей ComfyUI и менеджера памяти <strong>Зеро</strong>.</p>
-        </div>
-      </main>
+      <!-- TAB 4: ВИДЕО (mounted by mountVideoTab) -->
+      <main id="tab-video" class="tab-panel"></main>
     </div>
   </div>
 
