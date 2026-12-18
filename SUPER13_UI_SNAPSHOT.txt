@@ -1,4 +1,4 @@
-# SUPER-13 UI SNAPSHOT | v1.18.1-PHOTO-SCROLL | 2026-12-19 04:53:18
+# SUPER-13 UI SNAPSHOT | v1.18.1-PHOTO-SCROLL | 2026-12-19 04:56:13
 
 ===== FILE: docs/DESIGN.md =====
 # DESIGN.md — Сверх-13 (Единый Борт / Нью-Вегас 2099, v2.0)
