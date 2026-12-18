@@ -33,7 +33,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.13.2-HANDS-PARSE"
+APP_VERSION = "1.13.3-MEDIA-FINAL"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -1040,6 +1040,10 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
             '[[HANDS: {"action": "run_command", "command": "Яндекс Музыка", "reason": "Запуск Яндекс Музыки"}]] '
             'или [[HANDS: {"action": "open_path", "path": "ПУТЬ", "reason": "Зачем"}]] '
             'или [[HANDS: {"action": "window_input", "window_title": "ОКНО", "text": "ТЕКСТ", "key": "enter", "reason": "Зачем"}]]. '
+            "КРИТИЧЕСКОЕ ПРАВИЛО 3 (МУЗЫКА И ГРОМКОСТЬ): если просят включить/поставить на паузу музыку, переключить трек или изменить громкость — "
+            "НЕ печатай слово play и НЕ жми пробел! Используй системные медиа-клавиши Windows БЕЗ window_title: "
+            '[[HANDS: {"action": "window_input", "key": "media_play_pause", "reason": "Воспроизведение / пауза"}]] '
+            '(также доступны key: media_next, media_prev, volume_up, volume_down, volume_mute). '
             "Никогда не придумывай опасные команды удаления или изменения системы."
         )
 

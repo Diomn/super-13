@@ -2207,6 +2207,10 @@ function getRoleName(roleId) {
   return found ? found.name : state.config?.callsign || "Борт";
 }
 
+function stripHandsTagClient(text) {
+  return String(text || "").replace(/\[\s*\[\s*HANDS\s*:[\s\S]*?\]\s*\]/gi, "").trim();
+}
+
 function formatMsgTime(tsSec) {
   const d = tsSec ? new Date(tsSec * 1000) : new Date();
   return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -2219,7 +2223,7 @@ function appendMessage(sender, text, roleId = state.activeRole, metaInfo = {}) {
   const div = document.createElement("div");
   div.className = `msg ${sender}`;
   const body = document.createElement("div");
-  body.textContent = text;
+  body.textContent = sender === "assistant" ? stripHandsTagClient(text) : text;
 
   if (sender === "assistant") {
     const meta = document.createElement("div");
@@ -2370,7 +2374,7 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
             }
           }
           acc += evt.content;
-          if (targetEl) targetEl.textContent = acc;
+          if (targetEl) targetEl.textContent = stripHandsTagClient(acc) || "...";
           el("chatFeed").scrollTop = el("chatFeed").scrollHeight;
           ttsBuf += evt.content;
           flushCompleteSentences();
