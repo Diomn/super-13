@@ -1351,14 +1351,31 @@ class HandsController:
             if sys.platform != "win32":
                 raise RuntimeError("Запуск приложений поддерживается на Windows.")
             low_t = target.lower()
+            detach_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             if target.startswith("uwp:"):
                 app_id = target[4:]
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                subprocess.Popen(
+                    ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=detach_flags,
+                )
                 return f"Запущено UWP-приложение: {params.get('label', app_id)}"
             if "://" in target or low_t.endswith((".lnk", ".url", ".appref-ms")):
                 os.startfile(target)  # type: ignore[attr-defined]
                 return f"Запущено приложение: {params.get('label', target)}"
-            subprocess.Popen([target], shell=False)
+            subprocess.Popen(
+                [target],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=detach_flags,
+            )
             return f"Запущено приложение: {params.get('label', target)}"
         p = Path(target)
         if not p.exists():
@@ -1373,19 +1390,36 @@ class HandsController:
         mode = params.get("mode", "cli")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if mode == "gui":
+            detach_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             first_arg = str(argv[0]) if argv else ""
             if first_arg.startswith("uwp:"):
                 if sys.platform != "win32":
                     raise RuntimeError("Запуск приложений поддерживается на Windows.")
                 app_id = first_arg[4:]
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                subprocess.Popen(
+                    ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=detach_flags,
+                )
                 return f"Запущено UWP-приложение: {params.get('command', app_id)}"
             if first_arg and ("://" in first_arg or first_arg.lower().endswith((".lnk", ".url", ".appref-ms"))):
                 if sys.platform != "win32":
                     raise RuntimeError("Запуск приложений поддерживается на Windows.")
                 os.startfile(first_arg)  # type: ignore[attr-defined]
                 return f"Запущено приложение: {Path(first_arg).stem if '://' not in first_arg else first_arg}"
-            subprocess.Popen(argv, shell=False)
+            subprocess.Popen(
+                argv,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=detach_flags,
+            )
             return f"Запущено приложение: {' '.join(argv)}"
         res = subprocess.run(
             argv,

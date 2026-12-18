@@ -177,6 +177,31 @@ function injectUiStyles() {
       gap: 6px;
       margin-right: 6px;
     }
+    .s13-mode-dock {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      margin-bottom: 7px;
+      padding: 5px 8px;
+      border-radius: 9px;
+      background: rgba(11, 16, 26, 0.78);
+      border: 1px solid rgba(46, 230, 197, 0.16);
+      backdrop-filter: blur(10px);
+    }
+    .s13-dock-sep {
+      width: 1px;
+      height: 16px;
+      background: rgba(180, 225, 220, 0.16);
+      margin: 0 2px;
+    }
+    .voice-pulse-btn {
+      box-shadow: 0 0 18px rgba(46, 230, 197, 0.48), inset 0 0 10px rgba(86, 240, 255, 0.25) !important;
+    }
+    .voice-pulse-btn:hover {
+      box-shadow: 0 0 26px rgba(46, 230, 197, 0.78), inset 0 0 14px rgba(86, 240, 255, 0.4) !important;
+    }
     .s13-pill-btn {
       background: rgba(13, 18, 28, 0.85);
       border: 1px solid rgba(46, 230, 197, 0.28);
@@ -910,7 +935,7 @@ function mountHeaderControls() {
   handsPanelBtn.type = "button";
   handsPanelBtn.id = "handsPanelBtn";
   handsPanelBtn.className = "s13-pill-btn";
-  handsPanelBtn.textContent = "🦾 Лог";
+  handsPanelBtn.textContent = "📋";
   handsPanelBtn.title = "Пульт действий «Руки» и короткий лог выполненных операций";
   handsPanelBtn.onclick = openHandsModal;
 
@@ -944,8 +969,23 @@ function mountHeaderControls() {
   shadowBtn.title = "Режим «Тень»: единый Борт без цензуры + отключение фильтров переводчика «Синта»";
   shadowBtn.onclick = toggleShadowMode;
 
-  wrap.append(shadowBtn, earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, tgToggleBtn, sleepBtn, settingsBtn);
+  // В шапке оставляем только чистый минимум: Сон и Настройки (плюс телеметрия)
+  wrap.append(sleepBtn, settingsBtn);
   cluster.insertBefore(wrap, cluster.firstChild);
+
+  // Оперативные тумблеры переносим в компактную док-панель прямо над строкой ввода
+  const chatForm = el("chatForm");
+  if (chatForm && !el("s13ModeDock")) {
+    const dock = document.createElement("div");
+    dock.id = "s13ModeDock";
+    dock.className = "s13-mode-dock";
+    const sep1 = document.createElement("span");
+    sep1.className = "s13-dock-sep";
+    const sep2 = document.createElement("span");
+    sep2.className = "s13-dock-sep";
+    dock.append(earsBtn, handsFreeBtn, ttsBtn, sep1, handsToggleBtn, handsPanelBtn, sep2, shadowBtn, tgToggleBtn);
+    chatForm.insertBefore(dock, chatForm.firstChild);
+  }
   updateShadowToggleUI();
   updateEarsToggleUI();
   updateHandsFreeToggleUI();
@@ -970,10 +1010,10 @@ function updateShadowToggleUI() {
   btn.classList.remove("shadow-on", "hands-off");
   if (state.shadowMode) {
     btn.classList.add("shadow-on");
-    btn.textContent = "[ 🕶 ТЕНЬ: ВКЛ ]";
+    btn.textContent = "🕶 Тень: ВКЛ";
   } else {
     btn.classList.add("hands-off");
-    btn.textContent = "[ 🕶 ТЕНЬ: ВЫКЛ ]";
+    btn.textContent = "🕶 Тень";
   }
 }
 
@@ -1008,12 +1048,12 @@ function updateTtsToggleUI(isSpeaking = false) {
   btn.classList.remove("active", "speaking");
   if (isSpeaking) {
     btn.classList.add("speaking");
-    btn.textContent = "[ ■ СТОП ]";
+    btn.textContent = "■ Стоп";
   } else if (state.ttsEnabled) {
     btn.classList.add("active");
-    btn.textContent = "[ ГОЛОС: ВКЛ ]";
+    btn.textContent = "🔊 Голос: ВКЛ";
   } else {
-    btn.textContent = "[ ГОЛОС: ВЫКЛ ]";
+    btn.textContent = "🔇 Голос";
   }
 }
 
@@ -3432,16 +3472,16 @@ function updateHandsToggleUI() {
     btn.classList.remove("hands-on", "hands-off");
     if (state.handsEnabled) {
       btn.classList.add("hands-on");
-      btn.textContent = "[ РУКИ: ВКЛ ]";
+      btn.textContent = "🦾 Руки: ВКЛ";
     } else {
       btn.classList.add("hands-off");
-      btn.textContent = "[ РУКИ: ВЫКЛ ]";
+      btn.textContent = "🦾 Руки";
     }
   }
   const panelBtn = el("handsPanelBtn");
   if (panelBtn) {
     const cnt = state.handsLog.length;
-    panelBtn.textContent = cnt > 0 ? `🦾 Лог (${cnt})` : "🦾 Лог";
+    panelBtn.textContent = cnt > 0 ? `📋 ${cnt}` : "📋";
   }
   const stTxt = el("handsModalStateText");
   if (stTxt) {
@@ -3756,10 +3796,10 @@ function updateHandsFreeToggleUI() {
   btn.classList.remove("hands-free-on", "hands-off");
   if (state.handsFreeEnabled) {
     btn.classList.add("hands-free-on");
-    btn.textContent = "[ 👂 СВОБОДНЫЕ РУКИ: ВКЛ ]";
+    btn.textContent = "👂 Своб. руки: ВКЛ";
   } else {
     btn.classList.add("hands-off");
-    btn.textContent = "[ 👂 СВОБОДНЫЕ РУКИ: ВЫКЛ ]";
+    btn.textContent = "👂 Своб. руки";
   }
 }
 
@@ -3992,10 +4032,10 @@ function applyTelegramState(data) {
     btn.classList.remove("tg-on", "hands-off");
     if (state.telegramEnabled) {
       btn.classList.add("tg-on");
-      btn.textContent = "[ ✈ ТЕЛЕГРАМ: ВКЛ ]";
+      btn.textContent = "✈ TG: ВКЛ";
     } else {
       btn.classList.add("hands-off");
-      btn.textContent = "[ ✈ ТЕЛЕГРАМ: ВЫКЛ ]";
+      btn.textContent = "✈ TG";
     }
   }
   const modBtn = el("btnToggleTelegramModal");

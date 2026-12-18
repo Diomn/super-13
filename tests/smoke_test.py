@@ -1,4 +1,4 @@
-"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.16.0-OPT-CORE).
+"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.16.1-UNIFIED-UI).
 
 Запуск из корня проекта:
     python tests/smoke_test.py
@@ -32,7 +32,7 @@ def check_ast_and_static_contracts() -> None:
         ast.parse(p.read_text(encoding="utf-8"), filename=rel)
 
     srv_txt = (ROOT / "server.py").read_text(encoding="utf-8")
-    assert 'APP_VERSION = "1.16.0-OPT-CORE"' in srv_txt
+    assert 'APP_VERSION = "1.16.1-UNIFIED-UI"' in srv_txt
     assert "ZERO_SYNTH_IDLE_SEC = 2 * 60" in srv_txt
     assert "ZERO_RAM_WARN_LIMIT = 85" in srv_txt
     assert "get_shared_http_client" in srv_txt
@@ -44,7 +44,11 @@ def check_ast_and_static_contracts() -> None:
     tg_txt = (ROOT / "telegram_bridge.py").read_text(encoding="utf-8")
     assert "_flush_stale_updates" in tg_txt
 
+    hands_txt = (ROOT / "hands.py").read_text(encoding="utf-8")
+    assert "DETACHED_PROCESS" in hands_txt
+
     js_txt = (ROOT / "static/app.js").read_text(encoding="utf-8")
+    assert "s13ModeDock" in js_txt
     assert "if (!document.hidden)" in js_txt
     assert "visibilitychange" in js_txt
     assert "shadowToggleBtn" in js_txt
@@ -87,7 +91,7 @@ def check_runtime_modules() -> None:
     from telegram_bridge import TelegramBridge
     from fastapi.testclient import TestClient
 
-    assert server.APP_VERSION == "1.16.0-OPT-CORE"
+    assert server.APP_VERSION == "1.16.1-UNIFIED-UI"
     assert server.ZERO_SYNTH_IDLE_SEC == 120
     assert server.ZERO_RAM_WARN_LIMIT == 85
     assert server.get_shared_http_client() is server.get_shared_http_client()
@@ -112,7 +116,7 @@ def check_runtime_modules() -> None:
         assert skipped == 1 and tb._offset == 501
 
     client = TestClient(server.app)
-    assert client.get("/api/config").json()["version"] == "1.16.0-OPT-CORE"
+    assert client.get("/api/config").json()["version"] == "1.16.1-UNIFIED-UI"
     assert "ram_high" in client.get("/api/system/memory").json()
     assert "sessions" in client.get("/api/history").json()
     assert client.get("/api/hands/status").json()["enabled"] is False
@@ -124,7 +128,7 @@ def main() -> None:
     check_ast_and_static_contracts()
     check_hands_security_and_features()
     check_runtime_modules()
-    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.16.0-OPT-CORE) ===")
+    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.16.1-UNIFIED-UI) ===")
 
 
 if __name__ == "__main__":

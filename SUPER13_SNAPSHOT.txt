@@ -1,9 +1,4 @@
-# SUPER-13 FULL SNAPSHOT | v1.16.0-OPT-CORE | 2026-12-18 18:57:05
-# SESSION SUMMARY (последняя сессия)
-# Открыто: 2026-12-18 18:48:52 | Закрыто: 2026-12-18 18:57:05
-# Активная модель: gemma-4-26b-a4b-qat | Сообщений за сессию: 1
-# Последние действия «Рук»:
-#   - [executed] run_command: Запустить приложение: Яндекс Музыка
+# SUPER-13 FULL SNAPSHOT | v1.16.1-UNIFIED-UI | 2026-12-18 19:01:50
 
 ===== FILE: docs/ROADMAP.md =====
 # Дорожная карта комплекса «Сверх-13»
@@ -119,6 +114,7 @@
 * **v1.15.0-TELEGRAM (Блок 9 — «Связной: Telegram-пульт + Аккаунт»):** добавлен изолированный модуль `telegram_bridge.py` с жёстким хранением секретов в `data/telegram_secret.json` (исключён в `.gitignore` вместе с `.env` и `*.session`); реализован Контур А (Bot API на `httpx`: приём текста/голосовых строго от `owner_user_id` → ответ локальной Gemma, `/photo`, `/sleep` и автоотправка готовых фото/видео из «Синта» в телефон) и Контур Б (опциональный `telethon`: чтение непрочитанных, Premium `transcribeAudio` и отправка контактам `telegram_send` строго через двухфазное подтверждение «Рук»); в интерфейс добавлен тумблер `[ ✈ ТЕЛЕГРАМ: ВКЛ / ВЫКЛ ]` и вкладка `04 // Telegram` в `⚙ Настройки`.
 * **v1.15.1-TG-FIX (фикс «Связного»):** исправлен баг `getUpdates` (переведён с GET-параметра `allowed_updates` на `POST json`, из-за которого Telegram Bot API возвращал HTTP 400 и бот молчал); добавлена авторегистрация меню команд через `setMyCommands` (`/photo`, `/status`, `/sleep`, `/help`) и живой статус-отклик с таймером для `/photo`.
 * **v1.16.0-OPT-CORE (Блок 10 — «Продуктовая оптимизация, Зеро 2.5 и Единый Борт»):** внедрён «Зеро 2.5» (выгрузка Whisper из RAM перед рендером «Синта», простой ComfyUI снижен до 2 мин, мягкий лимит >85% RAM, остановка фоновых поллингов при `document.hidden`, общий `httpx.AsyncClient`); исправлены 2 бага Telegram (убран дубль фото по `/photo` и добавлен сброс старой очереди `getUpdates` при старте); убрана лишняя планка 3 ролей в пользу Единого Борта с тумблером `[ 🕶 ТЕНЬ: ВЫКЛ / ВКЛ ]` и защитой переводчика «Синта» от отказов LLM; добавлен сквозной автотест `tests/smoke_test.py`.
+* **v1.16.1-UNIFIED-UI («Единый Борт 2.0 + Чистое закрытие CMD»):** в `hands.py` добавлен `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` + `DEVNULL` при запуске GUI/UWP-приложений, чтобы запущенные «Руками» программы не удерживали окно `cmd.exe` после закрытия пульта; разгружена верхняя шапка (остались только телеметрия, `💤 Сон` и `⚙ Настройки`), все оперативные тумблеры (`Слух`, `Своб. руки`, `Голос`, `Руки`, `Тень`, `TG`) сведены в компактную док-панель прямо над строкой ввода, усилено бирюзовое свечение микрофона и убраны хвосты `v1.4-NEON`.
 
 
 ===== FILE: docs/LESSONS.md =====
@@ -182,6 +178,11 @@
 * **Симптом:** сразу после запуска пульта бот начинал рендерить старые команды, отправленные ранее.
 * **Причина:** при старте `_poll_loop()` начинал с `offset = 0` и выгребал всю накопившуюся очередь Telegram.
 * **Правило:** перед входом в основной цикл поллинга всегда вызывать `_flush_stale_updates()` (`offset=-1, timeout=0`) и сдвигать `self._offset` за последний `update_id`.
+
+### 12. Окно `cmd.exe` не закрывается после выхода, если «Руки» запускали программу
+* **Симптом:** после закрытия пульта сервер уже остановлен (`POST /api/shutdown 200 OK`), но консоль `cmd.exe` остаётся открытой и печатает логи запущенного плеера (например, Яндекс Музыки).
+* **Причина:** дочерний GUI/Electron-процесс, запущенный через `subprocess.Popen` без отвязки, наследует `stdout`/`stderr` консоли Windows.
+* **Правило:** при запуске GUI и UWP приложений в `hands.py` всегда передавать `stdin/stdout/stderr=subprocess.DEVNULL`, `close_fds=True` и `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`.
 
 
 ===== FILE: config.json =====
@@ -369,7 +370,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.16.0-OPT-CORE"
+APP_VERSION = "1.16.1-UNIFIED-UI"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -4794,14 +4795,31 @@ class HandsController:
             if sys.platform != "win32":
                 raise RuntimeError("Запуск приложений поддерживается на Windows.")
             low_t = target.lower()
+            detach_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             if target.startswith("uwp:"):
                 app_id = target[4:]
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                subprocess.Popen(
+                    ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=detach_flags,
+                )
                 return f"Запущено UWP-приложение: {params.get('label', app_id)}"
             if "://" in target or low_t.endswith((".lnk", ".url", ".appref-ms")):
                 os.startfile(target)  # type: ignore[attr-defined]
                 return f"Запущено приложение: {params.get('label', target)}"
-            subprocess.Popen([target], shell=False)
+            subprocess.Popen(
+                [target],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=detach_flags,
+            )
             return f"Запущено приложение: {params.get('label', target)}"
         p = Path(target)
         if not p.exists():
@@ -4816,19 +4834,36 @@ class HandsController:
         mode = params.get("mode", "cli")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if mode == "gui":
+            detach_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             first_arg = str(argv[0]) if argv else ""
             if first_arg.startswith("uwp:"):
                 if sys.platform != "win32":
                     raise RuntimeError("Запуск приложений поддерживается на Windows.")
                 app_id = first_arg[4:]
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                subprocess.Popen(
+                    ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=detach_flags,
+                )
                 return f"Запущено UWP-приложение: {params.get('command', app_id)}"
             if first_arg and ("://" in first_arg or first_arg.lower().endswith((".lnk", ".url", ".appref-ms"))):
                 if sys.platform != "win32":
                     raise RuntimeError("Запуск приложений поддерживается на Windows.")
                 os.startfile(first_arg)  # type: ignore[attr-defined]
                 return f"Запущено приложение: {Path(first_arg).stem if '://' not in first_arg else first_arg}"
-            subprocess.Popen(argv, shell=False)
+            subprocess.Popen(
+                argv,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=detach_flags,
+            )
             return f"Запущено приложение: {' '.join(argv)}"
         res = subprocess.run(
             argv,
@@ -5728,7 +5763,7 @@ def run_auto_sync(
 
 
 ===== FILE: tests/smoke_test.py =====
-"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.16.0-OPT-CORE).
+"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.16.1-UNIFIED-UI).
 
 Запуск из корня проекта:
     python tests/smoke_test.py
@@ -5762,7 +5797,7 @@ def check_ast_and_static_contracts() -> None:
         ast.parse(p.read_text(encoding="utf-8"), filename=rel)
 
     srv_txt = (ROOT / "server.py").read_text(encoding="utf-8")
-    assert 'APP_VERSION = "1.16.0-OPT-CORE"' in srv_txt
+    assert 'APP_VERSION = "1.16.1-UNIFIED-UI"' in srv_txt
     assert "ZERO_SYNTH_IDLE_SEC = 2 * 60" in srv_txt
     assert "ZERO_RAM_WARN_LIMIT = 85" in srv_txt
     assert "get_shared_http_client" in srv_txt
@@ -5774,7 +5809,11 @@ def check_ast_and_static_contracts() -> None:
     tg_txt = (ROOT / "telegram_bridge.py").read_text(encoding="utf-8")
     assert "_flush_stale_updates" in tg_txt
 
+    hands_txt = (ROOT / "hands.py").read_text(encoding="utf-8")
+    assert "DETACHED_PROCESS" in hands_txt
+
     js_txt = (ROOT / "static/app.js").read_text(encoding="utf-8")
+    assert "s13ModeDock" in js_txt
     assert "if (!document.hidden)" in js_txt
     assert "visibilitychange" in js_txt
     assert "shadowToggleBtn" in js_txt
@@ -5817,7 +5856,7 @@ def check_runtime_modules() -> None:
     from telegram_bridge import TelegramBridge
     from fastapi.testclient import TestClient
 
-    assert server.APP_VERSION == "1.16.0-OPT-CORE"
+    assert server.APP_VERSION == "1.16.1-UNIFIED-UI"
     assert server.ZERO_SYNTH_IDLE_SEC == 120
     assert server.ZERO_RAM_WARN_LIMIT == 85
     assert server.get_shared_http_client() is server.get_shared_http_client()
@@ -5842,7 +5881,7 @@ def check_runtime_modules() -> None:
         assert skipped == 1 and tb._offset == 501
 
     client = TestClient(server.app)
-    assert client.get("/api/config").json()["version"] == "1.16.0-OPT-CORE"
+    assert client.get("/api/config").json()["version"] == "1.16.1-UNIFIED-UI"
     assert "ram_high" in client.get("/api/system/memory").json()
     assert "sessions" in client.get("/api/history").json()
     assert client.get("/api/hands/status").json()["enabled"] is False
@@ -5854,7 +5893,7 @@ def main() -> None:
     check_ast_and_static_contracts()
     check_hands_security_and_features()
     check_runtime_modules()
-    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.16.0-OPT-CORE) ===")
+    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.16.1-UNIFIED-UI) ===")
 
 
 if __name__ == "__main__":
@@ -5867,7 +5906,7 @@ if __name__ == "__main__":
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Сверх-13 — Бортовой комплекс v1.4 NEON</title>
+  <title>Сверх-13 — Единый Борт</title>
   <link rel="stylesheet" href="/static/theme.css" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
@@ -5889,7 +5928,7 @@ if __name__ == "__main__":
           <div>
             <div class="brand-title">
               <span id="platformTitle">СВЕРХ-13</span>
-              <span class="version-pill" id="versionPill">1.4.0-NEON</span>
+              <span class="version-pill" id="versionPill">1.16.1</span>
             </div>
             <div class="brand-sub">Позывной: <strong id="callsignLabel">Борт</strong></div>
           </div>
@@ -5929,7 +5968,7 @@ if __name__ == "__main__":
             <div class="welcome-copy">
               <h1>СВЕРХ-13 — Бортовой комплекс на связи</h1>
               <p>Единый <strong id="welcomeCallsign">Борт</strong> на связи. Режим <strong>Тень</strong> (без цензуры) — в шапке, <strong>Кварц</strong> работает под капотом вкладки «Разбор».</p>
-              <span class="welcome-tech">КВАНТОВЫЙ ИНТЕРФЕЙС // СТАТУС: СОПРЯЖЕНИЕ УСТАНОВЛЕНО // CORE v1.4-NEON</span>
+              <span class="welcome-tech">КВАНТОВЫЙ ИНТЕРФЕЙС // СТАТУС: СОПРЯЖЕНИЕ УСТАНОВЛЕНО // CORE v1.16.1 // ЕДИНЫЙ БОРТ</span>
             </div>
           </div>
 
@@ -6190,6 +6229,31 @@ function injectUiStyles() {
       align-items: center;
       gap: 6px;
       margin-right: 6px;
+    }
+    .s13-mode-dock {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      margin-bottom: 7px;
+      padding: 5px 8px;
+      border-radius: 9px;
+      background: rgba(11, 16, 26, 0.78);
+      border: 1px solid rgba(46, 230, 197, 0.16);
+      backdrop-filter: blur(10px);
+    }
+    .s13-dock-sep {
+      width: 1px;
+      height: 16px;
+      background: rgba(180, 225, 220, 0.16);
+      margin: 0 2px;
+    }
+    .voice-pulse-btn {
+      box-shadow: 0 0 18px rgba(46, 230, 197, 0.48), inset 0 0 10px rgba(86, 240, 255, 0.25) !important;
+    }
+    .voice-pulse-btn:hover {
+      box-shadow: 0 0 26px rgba(46, 230, 197, 0.78), inset 0 0 14px rgba(86, 240, 255, 0.4) !important;
     }
     .s13-pill-btn {
       background: rgba(13, 18, 28, 0.85);
@@ -6924,7 +6988,7 @@ function mountHeaderControls() {
   handsPanelBtn.type = "button";
   handsPanelBtn.id = "handsPanelBtn";
   handsPanelBtn.className = "s13-pill-btn";
-  handsPanelBtn.textContent = "🦾 Лог";
+  handsPanelBtn.textContent = "📋";
   handsPanelBtn.title = "Пульт действий «Руки» и короткий лог выполненных операций";
   handsPanelBtn.onclick = openHandsModal;
 
@@ -6958,8 +7022,23 @@ function mountHeaderControls() {
   shadowBtn.title = "Режим «Тень»: единый Борт без цензуры + отключение фильтров переводчика «Синта»";
   shadowBtn.onclick = toggleShadowMode;
 
-  wrap.append(shadowBtn, earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, tgToggleBtn, sleepBtn, settingsBtn);
+  // В шапке оставляем только чистый минимум: Сон и Настройки (плюс телеметрия)
+  wrap.append(sleepBtn, settingsBtn);
   cluster.insertBefore(wrap, cluster.firstChild);
+
+  // Оперативные тумблеры переносим в компактную док-панель прямо над строкой ввода
+  const chatForm = el("chatForm");
+  if (chatForm && !el("s13ModeDock")) {
+    const dock = document.createElement("div");
+    dock.id = "s13ModeDock";
+    dock.className = "s13-mode-dock";
+    const sep1 = document.createElement("span");
+    sep1.className = "s13-dock-sep";
+    const sep2 = document.createElement("span");
+    sep2.className = "s13-dock-sep";
+    dock.append(earsBtn, handsFreeBtn, ttsBtn, sep1, handsToggleBtn, handsPanelBtn, sep2, shadowBtn, tgToggleBtn);
+    chatForm.insertBefore(dock, chatForm.firstChild);
+  }
   updateShadowToggleUI();
   updateEarsToggleUI();
   updateHandsFreeToggleUI();
@@ -6984,10 +7063,10 @@ function updateShadowToggleUI() {
   btn.classList.remove("shadow-on", "hands-off");
   if (state.shadowMode) {
     btn.classList.add("shadow-on");
-    btn.textContent = "[ 🕶 ТЕНЬ: ВКЛ ]";
+    btn.textContent = "🕶 Тень: ВКЛ";
   } else {
     btn.classList.add("hands-off");
-    btn.textContent = "[ 🕶 ТЕНЬ: ВЫКЛ ]";
+    btn.textContent = "🕶 Тень";
   }
 }
 
@@ -7022,12 +7101,12 @@ function updateTtsToggleUI(isSpeaking = false) {
   btn.classList.remove("active", "speaking");
   if (isSpeaking) {
     btn.classList.add("speaking");
-    btn.textContent = "[ ■ СТОП ]";
+    btn.textContent = "■ Стоп";
   } else if (state.ttsEnabled) {
     btn.classList.add("active");
-    btn.textContent = "[ ГОЛОС: ВКЛ ]";
+    btn.textContent = "🔊 Голос: ВКЛ";
   } else {
-    btn.textContent = "[ ГОЛОС: ВЫКЛ ]";
+    btn.textContent = "🔇 Голос";
   }
 }
 
@@ -9446,16 +9525,16 @@ function updateHandsToggleUI() {
     btn.classList.remove("hands-on", "hands-off");
     if (state.handsEnabled) {
       btn.classList.add("hands-on");
-      btn.textContent = "[ РУКИ: ВКЛ ]";
+      btn.textContent = "🦾 Руки: ВКЛ";
     } else {
       btn.classList.add("hands-off");
-      btn.textContent = "[ РУКИ: ВЫКЛ ]";
+      btn.textContent = "🦾 Руки";
     }
   }
   const panelBtn = el("handsPanelBtn");
   if (panelBtn) {
     const cnt = state.handsLog.length;
-    panelBtn.textContent = cnt > 0 ? `🦾 Лог (${cnt})` : "🦾 Лог";
+    panelBtn.textContent = cnt > 0 ? `📋 ${cnt}` : "📋";
   }
   const stTxt = el("handsModalStateText");
   if (stTxt) {
@@ -9770,10 +9849,10 @@ function updateHandsFreeToggleUI() {
   btn.classList.remove("hands-free-on", "hands-off");
   if (state.handsFreeEnabled) {
     btn.classList.add("hands-free-on");
-    btn.textContent = "[ 👂 СВОБОДНЫЕ РУКИ: ВКЛ ]";
+    btn.textContent = "👂 Своб. руки: ВКЛ";
   } else {
     btn.classList.add("hands-off");
-    btn.textContent = "[ 👂 СВОБОДНЫЕ РУКИ: ВЫКЛ ]";
+    btn.textContent = "👂 Своб. руки";
   }
 }
 
@@ -10006,10 +10085,10 @@ function applyTelegramState(data) {
     btn.classList.remove("tg-on", "hands-off");
     if (state.telegramEnabled) {
       btn.classList.add("tg-on");
-      btn.textContent = "[ ✈ ТЕЛЕГРАМ: ВКЛ ]";
+      btn.textContent = "✈ TG: ВКЛ";
     } else {
       btn.classList.add("hands-off");
-      btn.textContent = "[ ✈ ТЕЛЕГРАМ: ВЫКЛ ]";
+      btn.textContent = "✈ TG";
     }
   }
   const modBtn = el("btnToggleTelegramModal");
