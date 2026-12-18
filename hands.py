@@ -495,7 +495,7 @@ def capture_screen_data_url(max_width: int = 1024) -> Optional[str]:
         gdi32.DeleteDC(hdc_mem)
         user32.ReleaseDC(0, hdc_screen)
 
-HANDS_TAG_RE = re.compile(r"\[\[HANDS:\s*(\{[\s\S]*?\})\s*\]\]")
+HANDS_TAG_RE = re.compile(r"\[\s*\[\s*HANDS\s*:\s*(\{[\s\S]*?\})\s*\]\s*\]", re.IGNORECASE)
 
 
 def extract_hands_proposal(text: str) -> Optional[Dict[str, Any]]:
