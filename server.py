@@ -37,7 +37,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.15.0-TELEGRAM"
+APP_VERSION = "1.15.1-TG-FIX"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -463,12 +463,29 @@ async def _tg_sleep_handler() -> str:
     return f"Сон Зеро 2.0 выполнен ({freed})."
 
 
+async def _tg_status_handler() -> str:
+    mem = get_system_memory_info()
+    cfg = load_config()
+    lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+    loaded = await get_loaded_models(lm_url)
+    lm_txt = (loaded[0].split("/")[-1] if loaded else ("спит" if loaded is not None else "офлайн"))
+    proc = globals().get("_comfy_proc")
+    comfy_txt = "работает" if (proc is not None and proc.poll() is None) else "спит"
+    return (
+        f"🖥 Сверх-13 v{APP_VERSION}\n"
+        f"• LLM: {lm_txt}\n"
+        f"• ComfyUI (Синт): {comfy_txt}\n"
+        f"• RAM: {mem.get('ram_percent', 0)}% ({mem.get('ram_used_gb', 0)}/{mem.get('ram_total_gb', 0)} ГБ)"
+    )
+
+
 _telegram = TelegramBridge(
     BASE_DIR,
     chat_handler=_tg_chat_with_gemma,
     stt_handler=_tg_stt_sync,
     photo_handler=_tg_photo_handler,
     sleep_handler=_tg_sleep_handler,
+    status_handler=_tg_status_handler,
 )
 
 

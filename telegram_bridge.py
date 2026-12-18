@@ -68,6 +68,7 @@ class TelegramBridge:
         stt_handler: Optional[Callable[[str], str]] = None,
         photo_handler: Optional[Callable[[str], Awaitable[Optional[Path]]]] = None,
         sleep_handler: Optional[Callable[[], Awaitable[str]]] = None,
+        status_handler: Optional[Callable[[], Awaitable[str]]] = None,
     ) -> None:
         self.base_dir = base_dir
         self.secret_path = base_dir / "data" / "telegram_secret.json"
@@ -79,6 +80,7 @@ class TelegramBridge:
         self._stt_handler = stt_handler
         self._photo_handler = photo_handler
         self._sleep_handler = sleep_handler
+        self._status_handler = status_handler
 
         self._stop_event = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
@@ -223,6 +225,7 @@ class TelegramBridge:
                 self._bot_username = uname
                 self._bot_connected = True
                 self._last_error = ""
+                await self.register_bot_commands(client)
                 await client.post(
                     self._bot_api_url("sendMessage"),
                     json={
@@ -236,6 +239,55 @@ class TelegramBridge:
             self._bot_connected = False
             self._last_error = str(exc)
             return False, f"Сбой сети: {exc}"
+
+    async def register_bot_commands(self, client: Optional[httpx.AsyncClient] = None) -> None:
+        """Регистрирует подсказки команд при вводе «/» в Telegram."""
+        commands = [
+            {"command": "photo", "description": "Нарисовать картинку: /photo описание"},
+            {"command": "status", "description": "Статус ПК, модели LLM и памяти RAM"},
+            {"command": "sleep", "description": "Усыпить LLM, ComfyUI и Whisper (Зеро 2.0)"},
+            {"command": "help", "description": "Список команд Сверх-13"},
+        ]
+        try:
+            if client is not None:
+                await client.post(self._bot_api_url("setMyCommands"), json={"commands": commands}, timeout=10.0)
+            else:
+                async with httpx.AsyncClient(timeout=10.0) as c:
+                    await c.post(self._bot_api_url("setMyCommands"), json={"commands": commands})
+        except Exception:
+            pass
+
+    async def send_text_and_get_id(self, text: str) -> Optional[int]:
+        token = str(self._cfg.get("bot_token") or "").strip()
+        owner_id = self._get_owner_id_int()
+        if not token or owner_id is None or not text:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.post(
+                    self._bot_api_url("sendMessage"),
+                    json={"chat_id": owner_id, "text": text[:3900]},
+                )
+                data = r.json()
+                if data.get("ok"):
+                    return data.get("result", {}).get("message_id")
+        except Exception:
+            pass
+        return None
+
+    async def edit_owner_message(self, message_id: Optional[int], text: str) -> None:
+        token = str(self._cfg.get("bot_token") or "").strip()
+        owner_id = self._get_owner_id_int()
+        if not token or owner_id is None or not message_id or not text:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(
+                    self._bot_api_url("editMessageText"),
+                    json={"chat_id": owner_id, "message_id": int(message_id), "text": text[:3900]},
+                )
+        except Exception:
+            pass
 
     async def send_text_to_owner(self, text: str) -> bool:
         token = str(self._cfg.get("bot_token") or "").strip()
@@ -332,6 +384,7 @@ class TelegramBridge:
                     self._bot_username = j_me.get("result", {}).get("username", "")
                     self._bot_connected = True
                     self._last_error = ""
+                    await self.register_bot_commands(client)
                 else:
                     self._last_error = j_me.get("description", "Ошибка getMe")
                     self._bot_connected = False
@@ -343,16 +396,18 @@ class TelegramBridge:
 
             while not self._stop_event.is_set() and self.enabled:
                 try:
-                    r = await client.get(
+                    r = await client.post(
                         self._bot_api_url("getUpdates"),
-                        params={"offset": self._offset, "timeout": 20, "allowed_updates": ["message"]},
+                        json={"offset": self._offset, "timeout": 20, "allowed_updates": ["message"]},
                         timeout=30.0,
                     )
                     if r.status_code != 200:
+                        self._last_error = f"getUpdates HTTP {r.status_code}: {r.text[:100]}"
                         await asyncio.sleep(3.0)
                         continue
                     payload = r.json()
                     if not payload.get("ok"):
+                        self._last_error = str(payload.get("description", "getUpdates error"))[:120]
                         await asyncio.sleep(3.0)
                         continue
                     self._bot_connected = True
@@ -415,26 +470,58 @@ class TelegramBridge:
         low = text.lower()
         if low in ("/start", "/help"):
             await self.send_text_to_owner(
-                "✈ Сверх-13 на связи!\n"
-                "• Пиши текст или шли голосовое — ответит локальная Gemma.\n"
-                "• /photo <описание> — нарисовать картинку в «Синте» и прислать сюда.\n"
-                "• /sleep — усыпить LLM/ComfyUI/Whisper на ПК (Зеро 2.0)."
+                "✈ Сверх-13 на связи!\n\n"
+                "Доступные команды:\n"
+                "• /photo <описание> — нарисовать картинку в «Синте» (~30–45 сек) и прислать сюда\n"
+                "• /status — проверить статус ПК, модели и RAM\n"
+                "• /sleep — усыпить LLM, ComfyUI и Whisper на ПК (Зеро 2.0)\n"
+                "• Любой текст или голосовое — быстрый ответ локальной Gemma."
             )
             return
 
+        if low == "/status" and self._status_handler:
+            st_txt = await self._status_handler()
+            await self.send_text_to_owner(st_txt)
+            return
+
         if low == "/sleep" and self._sleep_handler:
+            await self.send_text_to_owner("⏳ Усыпляю модули на ПК (Зеро 2.0)...")
             res = await self._sleep_handler()
             await self.send_text_to_owner(f"💤 {res}")
             return
 
-        if low.startswith("/photo ") and self._photo_handler:
-            prompt = text[7:].strip()
-            await self.send_text_to_owner(f"🎨 Запускаю «Синт» на ПК: {prompt[:120]}...")
+        if low == "/photo" or low.startswith("/photo "):
+            prompt = text[6:].strip()
+            if not prompt:
+                await self.send_text_to_owner(
+                    "🎨 Укажи описание после команды, например:\n/photo Тимур на яхте в стиле Мадагаскара"
+                )
+                return
+            if not self._photo_handler:
+                await self.send_text_to_owner("⚠ Модуль «Синт» не подключён.")
+                return
+            t0 = time.monotonic()
+            status_msg_id = await self.send_text_and_get_id(
+                f"🎨 Принял в работу: «{prompt[:140]}»\n"
+                "⏳ Запускаю «Синт» на ПК (выгрузка LLM + ComfyUI), обычно ~30–45 сек..."
+            )
+            await client.post(
+                self._bot_api_url("sendChatAction"),
+                json={"chat_id": chat_id, "action": "upload_photo"},
+            )
             out_path = await self._photo_handler(prompt)
+            elapsed = max(1, int(round(time.monotonic() - t0)))
             if out_path and out_path.exists():
-                await self.send_photo_to_owner(out_path, caption=f"🎨 {prompt[:200]}")
+                await self.edit_owner_message(
+                    status_msg_id,
+                    f"✅ Готово за {elapsed} сек! Отправляю картинку...",
+                )
+                await self.send_photo_to_owner(out_path, caption=f"🎨 {prompt[:180]} ({elapsed} сек)")
             else:
-                await self.send_text_to_owner("⚠ Не удалось сгенерировать фото (проверь ComfyUI на ПК).")
+                await self.edit_owner_message(
+                    status_msg_id,
+                    f"⚠ Не удалось сгенерировать фото ({elapsed} сек). Проверь ComfyUI на ПК.",
+                )
             return
 
         if self._chat_handler:
