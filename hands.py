@@ -121,6 +121,49 @@ ALLOWED_KEYS = {
     "volume_mute": 0xAD,
 }
 
+ALLOWED_MEDIA_COMMANDS = {"play", "pause", "toggle", "next", "prev"}
+
+DEFAULT_APPS_FALLBACK: Dict[str, str] = {
+    "music": "Яндекс Музыка",
+    "browser": "Google Chrome",
+    "messenger": "Telegram",
+    "vpn": "RedShield VPN",
+}
+
+CATEGORY_ALIASES: Dict[str, str] = {
+    "музыка": "music",
+    "музыку": "music",
+    "плеер": "music",
+    "music": "music",
+    "браузер": "browser",
+    "browser": "browser",
+    "интернет": "browser",
+    "мессенджер": "messenger",
+    "messenger": "messenger",
+    "чат": "messenger",
+    "впн": "vpn",
+    "vpn": "vpn",
+}
+
+
+def load_default_apps(base_dir: Optional[Path] = None) -> Dict[str, str]:
+    result = dict(DEFAULT_APPS_FALLBACK)
+    if base_dir is not None:
+        cfg_file = base_dir / "config.json"
+        if cfg_file.exists():
+            try:
+                data = json.loads(cfg_file.read_text(encoding="utf-8"))
+                custom = data.get("default_apps")
+                if isinstance(custom, dict):
+                    for k, v in custom.items():
+                        ks = str(k).strip().lower()
+                        vs = str(v).strip()
+                        if ks and vs:
+                            result[ks] = vs
+            except Exception:
+                pass
+    return result
+
 
 # Популярные приложения по русским и английским названиям (белый список стандартных путей Windows)
 POPULAR_APP_ALIASES: Dict[str, Dict[str, Any]] = {
@@ -702,6 +745,225 @@ def validate_window_input(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, 
     return True, "Ввод в окно: " + " → ".join(parts), clean_params
 
 
+def validate_media_control(params: Dict[str, Any], default_apps: Optional[Dict[str, str]] = None) -> Tuple[bool, str, Dict[str, Any]]:
+    cmd = str(params.get("command") or "toggle").strip().lower()
+    if cmd not in ALLOWED_MEDIA_COMMANDS:
+        return False, f"Неизвестная медиа-команда «{cmd}» (допустимо: {', '.join(sorted(ALLOWED_MEDIA_COMMANDS))}).", {}
+    app_name = str(params.get("app") or "").strip()[:120]
+    if not app_name and default_apps:
+        app_name = default_apps.get("music", "Яндекс Музыка")
+    elif app_name.lower() in CATEGORY_ALIASES and default_apps:
+        app_name = default_apps.get(CATEGORY_ALIASES[app_name.lower()], app_name)
+
+    cmd_labels = {
+        "play": "Воспроизвести",
+        "pause": "Пауза",
+        "toggle": "Play / Пауза",
+        "next": "Следующий трек",
+        "prev": "Предыдущий трек",
+    }
+    target_lbl = f" в «{app_name}»" if app_name else " (активный плеер)"
+    return True, f"Медиа (SMTC): {cmd_labels[cmd]}{target_lbl}", {
+        "app": app_name,
+        "command": cmd,
+    }
+
+
+def validate_ui_click(params: Dict[str, Any], default_apps: Optional[Dict[str, str]] = None) -> Tuple[bool, str, Dict[str, Any]]:
+    window_title = str(params.get("window_title") or "").strip()[:120]
+    button_name = str(params.get("button_name") or "").strip()[:120]
+    if not window_title:
+        return False, "Не указано окно (window_title) для UI Automation.", {}
+    if not button_name:
+        return False, "Не указано название кнопки/элемента (button_name).", {}
+    if SHELL_META_RE.search(window_title) or SHELL_META_RE.search(button_name):
+        return False, "Запрещённые спецсимволы в параметрах UI-клика.", {}
+    if window_title.lower() in CATEGORY_ALIASES and default_apps:
+        window_title = default_apps.get(CATEGORY_ALIASES[window_title.lower()], window_title)
+    return True, f"UI-клик: окно «{window_title}» → кнопка «{button_name}»", {
+        "window_title": window_title,
+        "button_name": button_name,
+    }
+
+
+def _ps_escape_single(text: str) -> str:
+    return (text or "").replace("'", "''")
+
+
+def _win_smtc_media_control(app_query: str, command: str) -> str:
+    """Адресное управление плеером через Windows SMTC (GlobalSystemMediaTransportControls) без pip-пакетов."""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows SMTC поддерживается только на Windows.")
+
+    q_tokens = _normalize_app_tokens(app_query)
+    variants: List[str] = []
+    for tok in q_tokens:
+        variants.extend(APP_TOKEN_SYNONYMS.get(tok, [tok]))
+    if app_query.strip():
+        variants.append(app_query.strip().lower())
+    variants = list(dict.fromkeys(v.lower() for v in variants if v))
+    variants_ps = ",".join(f"'{_ps_escape_single(v)}'" for v in variants)
+
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+}})[0]
+function Await-WinRT($WinRtTask, $ResultType) {{
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(4000) | Out-Null
+    return $netTask.Result
+}}
+[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime] | Out-Null
+$mgr = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+$sessions = $mgr.GetSessions()
+$targets = @({variants_ps})
+$chosen = $null
+$names = @()
+foreach ($s in $sessions) {{
+    $aid = [string]$s.SourceAppUserModelId
+    $names += $aid
+    $low = $aid.ToLower()
+    foreach ($t in $targets) {{
+        if ($t -and $low.Contains($t)) {{
+            $chosen = $s
+            break
+        }}
+    }}
+    if ($chosen) {{ break }}
+}}
+if (-not $chosen) {{
+    if ($targets.Count -eq 0 -and $sessions.Count -gt 0) {{
+        $chosen = $mgr.GetCurrentSession()
+    }}
+}}
+if (-not $chosen) {{
+    Write-Output ("NOT_FOUND|" + ($names -join ", "))
+    exit 0
+}}
+$cmd = '{_ps_escape_single(command)}'
+switch ($cmd) {{
+    'play'   {{ Await-WinRT ($chosen.TryPlayAsync()) ([bool]) | Out-Null }}
+    'pause'  {{ Await-WinRT ($chosen.TryPauseAsync()) ([bool]) | Out-Null }}
+    'toggle' {{ Await-WinRT ($chosen.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }}
+    'next'   {{ Await-WinRT ($chosen.TrySkipNextAsync()) ([bool]) | Out-Null }}
+    'prev'   {{ Await-WinRT ($chosen.TrySkipPreviousAsync()) ([bool]) | Out-Null }}
+}}
+Write-Output ("OK|" + [string]$chosen.SourceAppUserModelId)
+"""
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="ignore",
+        timeout=8,
+        creationflags=creationflags,
+    )
+    out = (res.stdout or "").strip()
+    if out.startswith("OK|"):
+        app_id = out.split("|", 1)[1]
+        return f"SMTC [{command.upper()}] отправлено адресно в «{app_id}»"
+    if out.startswith("NOT_FOUND|"):
+        active = out.split("|", 1)[1].strip()
+        raise RuntimeError(
+            f"Плеер «{app_query}» не найден среди активных медиа-сессий Windows "
+            f"(активные: {active or 'нет'}). Сначала открой приложение."
+        )
+    err = (res.stderr or out or "ошибка PowerShell SMTC").strip()[:220]
+    raise RuntimeError(f"Сбой Windows SMTC: {err}")
+
+
+def _win_uia_click_button(window_title: str, button_name: str) -> str:
+    """Находит реальную кнопку в окне через Windows UI Automation и нажимает её (без координат x, y)."""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows UI Automation поддерживается только на Windows.")
+
+    _win32_focus_window(window_title)
+    w_esc = _ps_escape_single(window_title.lower())
+    b_esc = _ps_escape_single(button_name.lower())
+
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+$targetWin = $null
+for ($i = 0; $i -lt $wins.Count; $i++) {{
+    $w = $wins.Item($i)
+    $name = [string]$w.Current.Name
+    if ($name -and $name.ToLower().Contains('{w_esc}')) {{
+        $targetWin = $w
+        break
+    }}
+}}
+if (-not $targetWin) {{
+    Write-Output "NO_WINDOW"
+    exit 0
+}}
+$all = $targetWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$found = $null
+for ($i = 0; $i -lt $all.Count; $i++) {{
+    $el = $all.Item($i)
+    $nm = [string]$el.Current.Name
+    if ($nm -and $nm.ToLower().Contains('{b_esc}')) {{
+        $ct = $el.Current.ControlType.ProgrammaticName
+        if ($ct -match 'Button|MenuItem|ListItem|TabItem|Hyperlink|CheckBox') {{
+            $found = $el
+            break
+        }}
+        if (-not $found) {{ $found = $el }}
+    }}
+}}
+if (-not $found) {{
+    Write-Output ("NO_BUTTON|" + $targetWin.Current.Name)
+    exit 0
+}}
+$pat = $null
+if ($found.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {{
+    $pat.Invoke()
+    Write-Output ("INVOKED|" + $found.Current.Name)
+    exit 0
+}}
+$rect = $found.Current.BoundingRectangle
+if ($rect.Width -gt 0 -and $rect.Height -gt 0) {{
+    $cx = [int]($rect.Left + $rect.Width / 2)
+    $cy = [int]($rect.Top + $rect.Height / 2)
+    Write-Output ("CLICK|" + $cx + "|" + $cy + "|" + $found.Current.Name)
+    exit 0
+}}
+Write-Output ("NO_RECT|" + $found.Current.Name)
+"""
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="ignore",
+        timeout=10,
+        creationflags=creationflags,
+    )
+    out = (res.stdout or "").strip()
+    if out.startswith("INVOKED|"):
+        return f"UI Automation: нажата кнопка «{out.split('|', 1)[1]}»"
+    if out.startswith("CLICK|"):
+        parts = out.split("|", 3)
+        cx, cy = int(parts[1]), int(parts[2])
+        _win32_click(cx, cy, "left")
+        return f"UI Automation: клик по «{parts[3]}» ({cx}, {cy})"
+    if out == "NO_WINDOW":
+        raise RuntimeError(f"Окно «{window_title}» не найдено для UI Automation.")
+    if out.startswith("NO_BUTTON|"):
+        raise RuntimeError(f"Кнопка «{button_name}» не найдена в окне «{out.split('|', 1)[1]}».")
+    err = (res.stderr or out or "ошибка UI Automation").strip()[:220]
+    raise RuntimeError(f"Сбой UI Automation: {err}")
+
+
 # === Win32-исполнитель для клика и Unicode-ввода (без внешних библиотек) ===
 def _win32_focus_window(title_substr: str) -> Optional[str]:
     if sys.platform != "win32" or not title_substr:
@@ -950,18 +1212,27 @@ class HandsController:
             if not self.enabled:
                 return False, "Контур «Руки» выключен. Включи тумблер [ РУКИ: ВКЛ ] в шапке.", None
 
+            def_apps = load_default_apps(self.base_dir)
             if action_key == "open_path":
                 ok, summary, clean = validate_open_path(params or {})
             elif action_key == "run_command":
+                raw_c = str((params or {}).get("command") or "").strip()
+                if raw_c.lower() in CATEGORY_ALIASES:
+                    params = dict(params or {})
+                    params["command"] = def_apps.get(CATEGORY_ALIASES[raw_c.lower()], raw_c)
                 ok, summary, clean = validate_run_command(params or {})
             elif action_key == "window_input":
                 ok, summary, clean = validate_window_input(params or {})
+            elif action_key == "media_control":
+                ok, summary, clean = validate_media_control(params or {}, default_apps=def_apps)
+            elif action_key == "ui_click":
+                ok, summary, clean = validate_ui_click(params or {}, default_apps=def_apps)
             else:
                 self._append_log_unlocked(
                     action=action_key or "unknown",
                     summary=f"Неизвестное действие: {action_key}",
                     status="blocked",
-                    result="Разрешены только open_path, window_input, run_command.",
+                    result="Разрешены: open_path, run_command, window_input, media_control, ui_click.",
                     source=source,
                 )
                 return False, f"Неизвестный тип действия: {action_key}", None
@@ -1025,6 +1296,10 @@ class HandsController:
                 res_msg = self._exec_run_command(params)
             elif action == "window_input":
                 res_msg = self._exec_window_input(params)
+            elif action == "media_control":
+                res_msg = _win_smtc_media_control(params.get("app", ""), params.get("command", "toggle"))
+            elif action == "ui_click":
+                res_msg = _win_uia_click_button(params.get("window_title", ""), params.get("button_name", ""))
             else:
                 raise RuntimeError("Неподдерживаемое действие")
 
@@ -1132,6 +1407,7 @@ class HandsController:
             done_steps.append(f"клавиша {params['key'].upper()}")
 
         return "Выполнено: " + ", ".join(done_steps)
+
 
 
 

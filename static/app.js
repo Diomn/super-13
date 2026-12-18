@@ -964,6 +964,7 @@ function mountSettingsModal() {
         <div class="s13-modal-nav">
           <button type="button" class="s13-nav-btn active" data-stab="audio">01 // Аудио</button>
           <button type="button" class="s13-nav-btn" data-stab="ears">02 // Слух (Микрофон)</button>
+          <button type="button" class="s13-nav-btn" data-stab="apps">03 // Приложения</button>
         </div>
 
         <div id="settingsPaneAudio" class="s13-modal-pane">
@@ -1050,6 +1051,32 @@ function mountSettingsModal() {
           <div id="sttStatusBox" class="s13-info-box">
             <strong>Локальный резерв:</strong> faster-whisper <code>large-v3-turbo</code> • CPU int8 • 0 МБ VRAM.<br/>
             Нажми «Скачать / прогреть Whisper сейчас», чтобы загрузить модель заранее с живым индикатором.
+          </div>
+        </div>
+
+        <div id="settingsPaneApps" class="s13-modal-pane hidden">
+          <div class="s13-info-box">
+            <strong>Приложения по умолчанию («Руки 2.0»):</strong> задай свои программы для голосовых команд («включи музыку», «открой браузер», «включи VPN»). Адресное управление музыкой работает через Windows SMTC (YouTube больше не перехватит Play).
+          </div>
+          <div class="s13-field">
+            <label class="s13-label" for="defAppMusic">🎵 Музыкальный плеер</label>
+            <input id="defAppMusic" type="text" class="s13-input" placeholder="Яндекс Музыка" />
+          </div>
+          <div class="s13-field">
+            <label class="s13-label" for="defAppBrowser">🌐 Браузер</label>
+            <input id="defAppBrowser" type="text" class="s13-input" placeholder="Google Chrome" />
+          </div>
+          <div class="s13-field">
+            <label class="s13-label" for="defAppMessenger">💬 Мессенджер</label>
+            <input id="defAppMessenger" type="text" class="s13-input" placeholder="Telegram" />
+          </div>
+          <div class="s13-field">
+            <label class="s13-label" for="defAppVpn">🛡 VPN</label>
+            <input id="defAppVpn" type="text" class="s13-input" placeholder="RedShield VPN" />
+          </div>
+          <div class="s13-btn-row">
+            <button type="button" id="btnSaveDefaultApps" class="s13-action-btn">💾 Сохранить приложения</button>
+            <span id="defAppsSaveMsg" style="font-size:11.5px;color:#34d399;align-self:center;"></span>
           </div>
         </div>
       </div>
@@ -1168,6 +1195,32 @@ function mountSettingsModal() {
     syncSettingsUI();
   };
 
+  el("btnSaveDefaultApps").onclick = async () => {
+    const msg = el("defAppsSaveMsg");
+    if (msg) msg.textContent = "Сохраняю...";
+    try {
+      const payload = {
+        default_apps: {
+          music: el("defAppMusic").value.trim() || "Яндекс Музыка",
+          browser: el("defAppBrowser").value.trim() || "Google Chrome",
+          messenger: el("defAppMessenger").value.trim() || "Telegram",
+          vpn: el("defAppVpn").value.trim() || "RedShield VPN",
+        },
+      };
+      const res = await fetch("/api/apps/defaults", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok && msg) {
+        msg.textContent = "✓ Сохранено в config.json";
+        setTimeout(() => { if (msg) msg.textContent = ""; }, 2200);
+      }
+    } catch {
+      if (msg) msg.textContent = "Ошибка сохранения";
+    }
+  };
+
   syncSettingsUI();
 }
 
@@ -1183,6 +1236,7 @@ function syncSettingsTabs() {
   });
   el("settingsPaneAudio").classList.toggle("hidden", state.settingsTab !== "audio");
   el("settingsPaneEars").classList.toggle("hidden", state.settingsTab !== "ears");
+  el("settingsPaneApps")?.classList.toggle("hidden", state.settingsTab !== "apps");
 }
 
 function syncSettingsUI() {
@@ -1215,6 +1269,16 @@ function syncSettingsUI() {
 async function openSettingsModal() {
   syncSettingsUI();
   el("s13SettingsModal").classList.remove("hidden");
+  try {
+    const rApps = await fetch("/api/apps/defaults", { cache: "no-store" });
+    if (rApps.ok) {
+      const dApps = (await rApps.json()).default_apps || {};
+      if (el("defAppMusic")) el("defAppMusic").value = dApps.music || "Яндекс Музыка";
+      if (el("defAppBrowser")) el("defAppBrowser").value = dApps.browser || "Google Chrome";
+      if (el("defAppMessenger")) el("defAppMessenger").value = dApps.messenger || "Telegram";
+      if (el("defAppVpn")) el("defAppVpn").value = dApps.vpn || "RedShield VPN";
+    }
+  } catch {}
   try {
     const res = await fetch("/api/stt/status", { cache: "no-store" });
     if (res.ok) {
@@ -3349,6 +3413,8 @@ function renderHandsConfirmCards() {
     open_path: "📂 ОТКРЫТЬ ПАПКУ / ФАЙЛ",
     run_command: "⌨️ РАЗРЕШЁННАЯ КОМАНДА",
     window_input: "🖱️ КЛИК / ВВОД В ОКНО",
+    media_control: "🎵 АДРЕСНЫЙ ПЛЕЕР (SMTC)",
+    ui_click: "🎯 КНОПКА В ОКНЕ (UI AUTO)",
   };
   state.handsPending.forEach((p) => {
     const card = document.createElement("div");

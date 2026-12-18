@@ -36,7 +36,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.14.0-ZERO-2"
+APP_VERSION = "1.14.1-HANDS-2"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -1145,10 +1145,15 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
             '[[HANDS: {"action": "run_command", "command": "Яндекс Музыка", "reason": "Запуск Яндекс Музыки"}]] '
             'или [[HANDS: {"action": "open_path", "path": "ПУТЬ", "reason": "Зачем"}]] '
             'или [[HANDS: {"action": "window_input", "window_title": "ОКНО", "text": "ТЕКСТ", "key": "enter", "reason": "Зачем"}]]. '
-            "КРИТИЧЕСКОЕ ПРАВИЛО 3 (МУЗЫКА И ГРОМКОСТЬ): если просят включить/поставить на паузу музыку, переключить трек или изменить громкость — "
-            "НЕ печатай слово play и НЕ жми пробел! Используй системные медиа-клавиши Windows БЕЗ window_title: "
-            '[[HANDS: {"action": "window_input", "key": "media_play_pause", "reason": "Воспроизведение / пауза"}]] '
-            '(также доступны key: media_next, media_prev, volume_up, volume_down, volume_mute). '
+            f" ПРИЛОЖЕНИЯ ПО УМОЛЧАНИЮ ПОЛЬЗОВАТЕЛЯ: {json.dumps(cfg.get('default_apps', {}), ensure_ascii=False)}. "
+            "КРИТИЧЕСКОЕ ПРАВИЛО 3 (АДРЕСНАЯ МУЗЫКА ЧЕРЕЗ WINDOWS SMTC): если просят включить/поставить на паузу музыку или переключить трек — "
+            "НЕ используй слепую клавишу media_play_pause (она может запустить YouTube в браузере)! "
+            "Используй адресное действие media_control с указанием музыкального плеера пользователя: "
+            '[[HANDS: {"action": "media_control", "app": "Яндекс Музыка", "command": "play", "reason": "Включить музыку в Яндекс Музыке"}]] '
+            '(доступны command: play, pause, toggle, next, prev). Для громкости используй window_input с key: volume_up / volume_down / volume_mute. '
+            "КРИТИЧЕСКОЕ ПРАВИЛО 4 (КНОПКИ В ЛЮБЫХ ПРИЛОЖЕНИЯХ — UI AUTOMATION): если нужно нажать конкретную кнопку внутри любого окна "
+            "(например, «Подключиться» в VPN, «Играть» в плеере, «Отправить») — используй ui_click: "
+            '[[HANDS: {"action": "ui_click", "window_title": "RedShield VPN", "button_name": "Подключиться", "reason": "Подключить VPN"}]]. '
             "Никогда не придумывай опасные команды удаления или изменения системы."
         )
 
@@ -2770,6 +2775,38 @@ async def hands_cancel(action_id: str) -> JSONResponse:
 @app.delete("/api/hands/log")
 async def hands_clear_log() -> JSONResponse:
     return JSONResponse(_hands.clear_log())
+
+
+class DefaultAppsRequest(BaseModel):
+    default_apps: Dict[str, str]
+
+
+@app.get("/api/apps/defaults")
+async def get_default_apps() -> JSONResponse:
+    cfg = load_config()
+    apps = cfg.get("default_apps") or {
+        "music": "Яндекс Музыка",
+        "browser": "Google Chrome",
+        "messenger": "Telegram",
+        "vpn": "RedShield VPN",
+    }
+    return JSONResponse({"default_apps": apps})
+
+
+@app.post("/api/apps/defaults")
+async def save_default_apps(req: DefaultAppsRequest) -> JSONResponse:
+    cfg = load_config()
+    clean = {}
+    for k, v in (req.default_apps or {}).items():
+        ks = str(k).strip().lower()
+        vs = str(v).strip()
+        if ks and vs:
+            clean[ks] = vs
+    cfg["default_apps"] = clean
+    tmp = CONFIG_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, CONFIG_PATH)
+    return JSONResponse({"status": "saved", "default_apps": clean})
 
 
 @app.on_event("startup")

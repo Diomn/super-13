@@ -26,5 +26,11 @@
     "studio_dir": "G:\\AI\\VideoStudio",
     "history_file": "data/history.json",
     "roadmap_file": "docs/ROADMAP.md"
+  },
+  "default_apps": {
+    "music": "Яндекс Музыка",
+    "browser": "Google Chrome",
+    "messenger": "Telegram",
+    "vpn": "RedShield VPN"
   }
 }
