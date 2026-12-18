@@ -117,6 +117,9 @@ const state = {
   // Модуль «Связной» (Telegram)
   telegramEnabled: false,
 
+  // Единый Борт: тумблер режима «Тень» (без цензуры + анти-фильтр Синта)
+  shadowMode: localStorage.getItem("super13_shadow_mode") === "1",
+
   // Контур «Руки» (безопасные действия на ПК)
   handsEnabled: false,
   handsPending: [],
@@ -572,6 +575,12 @@ function injectUiStyles() {
       border-color: rgba(99, 102, 241, 0.45);
       color: #c7d2fe;
     }
+    .s13-pill-btn.shadow-on {
+      border-color: rgba(168, 85, 247, 0.82);
+      background: rgba(168, 85, 247, 0.2);
+      color: #e9d5ff;
+      box-shadow: 0 0 12px rgba(168, 85, 247, 0.32);
+    }
     .s13-pill-btn.tg-on {
       border-color: rgba(56, 189, 248, 0.78);
       background: rgba(56, 189, 248, 0.16);
@@ -755,14 +764,22 @@ async function init() {
   if (state.handsFreeEnabled) {
     startHandsFreeListener();
   }
+  state.activeRole = state.shadowMode ? "shadow" : "bort";
   pollSystemMemory();
-  setInterval(checkHealth, 3500);
-  setInterval(pollSystemMemory, 5000);
-  setInterval(pollSystemProgress, 900);
+  setInterval(() => { if (!document.hidden) checkHealth(); }, 3500);
+  setInterval(() => { if (!document.hidden) pollSystemMemory(); }, 5000);
+  setInterval(() => { if (!document.hidden) pollSystemProgress(); }, 900);
   refreshHandsStatus();
   refreshTelegramStatus();
-  setInterval(tickHandsCountdown, 1000);
+  setInterval(() => { if (!document.hidden) tickHandsCountdown(); }, 1000);
   window.addEventListener("focus", checkHealth);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      checkHealth();
+      pollSystemMemory();
+      pollSystemProgress();
+    }
+  });
 }
 
 function mountProgressToast() {
@@ -920,11 +937,44 @@ function mountHeaderControls() {
   tgToggleBtn.title = "Связной: Telegram-пульт с телефона и отправка фото/видео из Синта";
   tgToggleBtn.onclick = toggleTelegramState;
 
-  wrap.append(earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, tgToggleBtn, sleepBtn, settingsBtn);
+  const shadowBtn = document.createElement("button");
+  shadowBtn.type = "button";
+  shadowBtn.id = "shadowToggleBtn";
+  shadowBtn.className = "s13-pill-btn hands-off";
+  shadowBtn.title = "Режим «Тень»: единый Борт без цензуры + отключение фильтров переводчика «Синта»";
+  shadowBtn.onclick = toggleShadowMode;
+
+  wrap.append(shadowBtn, earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, tgToggleBtn, sleepBtn, settingsBtn);
   cluster.insertBefore(wrap, cluster.firstChild);
+  updateShadowToggleUI();
   updateEarsToggleUI();
   updateHandsFreeToggleUI();
   updateTtsToggleUI(false);
+}
+
+function toggleShadowMode() {
+  state.shadowMode = !state.shadowMode;
+  localStorage.setItem("super13_shadow_mode", state.shadowMode ? "1" : "0");
+  state.activeRole = state.shadowMode ? "shadow" : "bort";
+  updateShadowToggleUI();
+  setComposerHint(
+    state.shadowMode
+      ? "🕶 РЕЖИМ «ТЕНЬ» АКТИВЕН // БОРТ И ПЕРЕВОДЧИК «СИНТА» БЕЗ ЦЕНЗУРЫ"
+      : defaultIdleHint()
+  );
+}
+
+function updateShadowToggleUI() {
+  const btn = el("shadowToggleBtn");
+  if (!btn) return;
+  btn.classList.remove("shadow-on", "hands-off");
+  if (state.shadowMode) {
+    btn.classList.add("shadow-on");
+    btn.textContent = "[ 🕶 ТЕНЬ: ВКЛ ]";
+  } else {
+    btn.classList.add("hands-off");
+    btn.textContent = "[ 🕶 ТЕНЬ: ВЫКЛ ]";
+  }
 }
 
 function setSttMode(mode) {
@@ -2249,8 +2299,12 @@ async function loadConfig() {
 }
 
 function renderRoles() {
+  const wrap = document.querySelector(".role-dock-wrap");
+  if (wrap) wrap.style.display = "none";
   const bar = el("roleBar");
+  if (!bar) return;
   bar.innerHTML = "";
+  return;
   (state.config.roles || []).forEach((role, idx) => {
     const num = String(idx + 1).padStart(2, "0");
     const btn = document.createElement("button");
@@ -2453,7 +2507,7 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
   }
   el("runInspectBtn").disabled = true;
 
-  const replyRole = state.activeRole;
+  const replyRole = mode === "inspect" ? "quartz" : (state.shadowMode ? "shadow" : "bort");
   const reqStartMs = performance.now();
   let firstTokenSec = null;
   let ttsBuf = "";
@@ -2930,6 +2984,7 @@ async function runPhotoGenerate() {
         steps,
         checkpoint,
         use_llm_translate: useLlmTranslate,
+        shadow_mode: state.shadowMode,
       }),
     });
     const data = await res.json();
@@ -3205,6 +3260,7 @@ async function runVideoGenerate() {
         steps,
         model,
         use_llm_translate: useLlmTranslate,
+        shadow_mode: state.shadowMode,
       }),
     });
     const data = await res.json();
@@ -3882,10 +3938,13 @@ async function pollSystemMemory() {
     if (!res.ok) return;
     const data = await res.json();
     const pct = Number(data.ram_percent || 0);
-    const cls = pct >= 85 ? "s13-ram-crit" : (pct >= 75 ? "s13-ram-warn" : "");
-    const ramHtml = `<span class="${cls}">RAM: ${pct}%</span>`;
+    const isHigh = Boolean(data.ram_high) || pct > 85;
+    const cls = isHigh ? "s13-ram-crit" : (pct >= 75 ? "s13-ram-warn" : "");
+    const warnIcon = isHigh ? "⚠ " : "";
+    const ramHtml = `<span class="${cls}">${warnIcon}RAM: ${pct}%</span>`;
     meta.innerHTML = `VRAM: 20GB • ${ramHtml} • RX 7900 XT`;
-    meta.title = `ОЗУ: ${data.ram_used_gb || 0} / ${data.ram_total_gb || 0} ГБ (свободно ${data.ram_free_gb || 0} ГБ) | Whisper: ${data.whisper_loaded ? "в RAM" : "спит"} | ComfyUI: ${data.comfy_running ? "активен" : "спит"}`;
+    const highHint = isHigh ? " | ⚠ ОЗУ >85%: фоновые прогревы на паузе, нажми «💤 Сон»" : "";
+    meta.title = `ОЗУ: ${data.ram_used_gb || 0} / ${data.ram_total_gb || 0} ГБ (свободно ${data.ram_free_gb || 0} ГБ) | Whisper: ${data.whisper_loaded ? "в RAM" : "спит"} | ComfyUI: ${data.comfy_running ? "активен" : "спит"}${highHint}`;
   } catch {}
 }
 

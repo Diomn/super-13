@@ -26,6 +26,7 @@ SNAPSHOT_FILES: List[str] = [
     "hands.py",
     "telegram_bridge.py",
     "auto_sync.py",
+    "tests/smoke_test.py",
     "static/index.html",
     "static/app.js",
     "static/style.css",

@@ -374,6 +374,30 @@ class TelegramBridge:
         finally:
             loop.close()
 
+    async def _flush_stale_updates(self, client: httpx.AsyncClient) -> int:
+        """Сбрасывает старые накопившиеся апдейты при старте, чтобы бот не рендерил вчерашние команды."""
+        skipped = 0
+        try:
+            r = await client.post(
+                self._bot_api_url("getUpdates"),
+                json={"offset": -1, "timeout": 0, "allowed_updates": ["message"]},
+                timeout=10.0,
+            )
+            if r.status_code == 200:
+                payload = r.json()
+                if payload.get("ok"):
+                    items = payload.get("result") or []
+                    for upd in items:
+                        uid = int(upd.get("update_id", 0))
+                        if uid + 1 > self._offset:
+                            self._offset = uid + 1
+                            skipped += 1
+                    if skipped:
+                        self._log_event("system", f"Пропущена старая очередь команд при старте (offset={self._offset})")
+        except Exception:
+            pass
+        return skipped
+
     async def _poll_loop(self) -> None:
         self._log_event("system", "Запуск фонового канала Bot API...")
         async with httpx.AsyncClient(timeout=35.0) as client:
@@ -393,6 +417,9 @@ class TelegramBridge:
                 self._last_error = f"getMe: {exc}"
                 self._bot_connected = False
                 return
+
+            # Пропускаем старую накопившуюся очередь команд при старте ПК
+            await self._flush_stale_updates(client)
 
             while not self._stop_event.is_set() and self.enabled:
                 try:
