@@ -565,6 +565,17 @@ function injectUiStyles() {
       color: #56f0ff;
       box-shadow: 0 0 12px rgba(46, 230, 197, 0.28);
     }
+    .s13-pill-btn.zero-sleep-btn {
+      border-color: rgba(99, 102, 241, 0.45);
+      color: #c7d2fe;
+    }
+    .s13-pill-btn.zero-sleep-btn:hover {
+      border-color: rgba(129, 140, 248, 0.85);
+      background: rgba(99, 102, 241, 0.18);
+      color: #eef2ff;
+    }
+    .s13-ram-warn { color: #fbbf24; font-weight: 600; }
+    .s13-ram-crit { color: #f87171; font-weight: 700; }
     .s13-hands-confirm-host {
       position: fixed;
       right: 18px;
@@ -735,7 +746,9 @@ async function init() {
   if (state.handsFreeEnabled) {
     startHandsFreeListener();
   }
+  pollSystemMemory();
   setInterval(checkHealth, 3500);
+  setInterval(pollSystemMemory, 5000);
   setInterval(pollSystemProgress, 900);
   refreshHandsStatus();
   setInterval(tickHandsCountdown, 1000);
@@ -881,7 +894,15 @@ function mountHeaderControls() {
   handsFreeBtn.title = "Режим «Свободные руки»: фоновое ожидание позывного «Борт» / «Тринадцатый» / «Джарвис» и перебивание «Борт, стоп»";
   handsFreeBtn.onclick = toggleHandsFreeMode;
 
-  wrap.append(earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, settingsBtn);
+  const sleepBtn = document.createElement("button");
+  sleepBtn.type = "button";
+  sleepBtn.id = "zeroSleepBtn";
+  sleepBtn.className = "s13-pill-btn zero-sleep-btn";
+  sleepBtn.textContent = "💤 Сон";
+  sleepBtn.title = "Зеро 2.0: мгновенно выгрузить LLM, ComfyUI и Whisper из RAM/VRAM";
+  sleepBtn.onclick = triggerZeroSleep;
+
+  wrap.append(earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, sleepBtn, settingsBtn);
   cluster.insertBefore(wrap, cluster.firstChild);
   updateEarsToggleUI();
   updateHandsFreeToggleUI();
@@ -2518,6 +2539,7 @@ function bindEvents() {
     await streamPrompt({ message: text, mode: "chat", targetEl: bodyEl });
   };
 
+  el("chatInput").addEventListener("focus", () => triggerZeroPrewarm("chat_focus"));
   el("chatInput").onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -3561,6 +3583,7 @@ function toggleHandsFreeMode() {
   if (state.handsFreeEnabled) {
     playWakeChime("wake");
     startHandsFreeListener();
+    triggerZeroPrewarm("hands_free");
     setHandsFreeVisual(true);
     setComposerHint("СВОБОДНЫЕ РУКИ: ВКЛ // СКАЖИ «БОРТ, ...», «ТРИНАДЦАТЫЙ, ...» ИЛИ «ДЖАРВИС, ...»");
   } else {
@@ -3712,8 +3735,62 @@ function startHandsFreeListener() {
   }
 }
 
+
+/* === «Зеро 2.0»: телеметрия RAM, кнопка «💤 Сон» и тихий пре-прогрев === */
+let _lastPrewarmClientTs = 0;
+
+async function pollSystemMemory() {
+  const meta = document.querySelector(".telemetry-meta");
+  if (!meta) return;
+  try {
+    const res = await fetch("/api/system/memory", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const pct = Number(data.ram_percent || 0);
+    const cls = pct >= 85 ? "s13-ram-crit" : (pct >= 75 ? "s13-ram-warn" : "");
+    const ramHtml = `<span class="${cls}">RAM: ${pct}%</span>`;
+    meta.innerHTML = `VRAM: 20GB • ${ramHtml} • RX 7900 XT`;
+    meta.title = `ОЗУ: ${data.ram_used_gb || 0} / ${data.ram_total_gb || 0} ГБ (свободно ${data.ram_free_gb || 0} ГБ) | Whisper: ${data.whisper_loaded ? "в RAM" : "спит"} | ComfyUI: ${data.comfy_running ? "активен" : "спит"}`;
+  } catch {}
+}
+
+async function triggerZeroPrewarm(source = "ui") {
+  const now = Date.now();
+  if (now - _lastPrewarmClientTs < 30000) return;
+  _lastPrewarmClientTs = now;
+  try {
+    await fetch("/api/system/prewarm", { method: "POST" });
+  } catch {}
+}
+
+async function triggerZeroSleep() {
+  const btn = el("zeroSleepBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Сон...";
+  }
+  stopTtsPlayback();
+  try {
+    const res = await fetch("/api/system/sleep", { method: "POST" });
+    const data = await res.json();
+    const freed = (data.unloaded || []).length > 0 ? data.unloaded.join(", ") : "модули уже спали";
+    const pct = data.memory?.ram_percent ?? "—";
+    setComposerHint(`ЗЕРО 2.0 // СОН АКТИВИРОВАН (${freed}) • RAM: ${pct}%`);
+    await pollSystemMemory();
+    await checkHealth();
+  } catch (err) {
+    setComposerHint("ЗЕРО 2.0 // ОШИБКА СНА: " + (err?.message || err));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "💤 Сон";
+    }
+  }
+}
+
 init();
 window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));
+
 
 
 

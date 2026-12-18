@@ -1,5 +1,8 @@
 import asyncio
+import ctypes
 import datetime
+import gc
+import sys
 import atexit
 import html
 import io
@@ -33,7 +36,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.13.3-MEDIA-FINAL"
+APP_VERSION = "1.14.0-ZERO-2"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -119,6 +122,82 @@ def load_config() -> Dict[str, Any]:
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
 
+
+
+# === «Зеро 2.0» — Умный диспетчер памяти (RAM/VRAM, авто-сон, пре-прогрев) ===
+ZERO_CHAT_IDLE_SEC = 10 * 60      # 10 мин простоя чата -> lms unload --all
+ZERO_SYNTH_IDLE_SEC = 5 * 60      # 5 мин простоя Фото/Видео -> гасим ComfyUI
+ZERO_STT_IDLE_SEC = 15 * 60       # 15 мин простоя микрофона -> выгружаем Whisper из RAM
+ZERO_WARMUP_RAM_LIMIT = 80        # Если при старте занято >80% ОЗУ -> не грузим скопом
+
+_activity_lock = threading.Lock()
+_activity_ts: Dict[str, float] = {
+    "chat": time.time(),
+    "synth": time.time(),
+    "stt": time.time(),
+}
+_prewarm_lock = threading.Lock()
+_prewarm_last_ts: float = 0.0
+_prewarm_running: bool = False
+
+
+def touch_activity(kind: str) -> None:
+    with _activity_lock:
+        _activity_ts[kind] = time.time()
+
+
+def get_system_memory_info() -> Dict[str, Any]:
+    """Читает состояние ОЗУ Windows через встроенный ctypes GlobalMemoryStatusEx (0 pip-пакетов)."""
+    if sys.platform == "win32":
+        try:
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total_gb = round(stat.ullTotalPhys / (1024 ** 3), 1)
+                free_gb = round(stat.ullAvailPhys / (1024 ** 3), 1)
+                used_gb = round(max(0.0, total_gb - free_gb), 1)
+                return {
+                    "ram_percent": int(stat.dwMemoryLoad),
+                    "ram_used_gb": used_gb,
+                    "ram_free_gb": free_gb,
+                    "ram_total_gb": total_gb,
+                }
+        except Exception:
+            pass
+    try:
+        meminfo = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    meminfo[parts[0].rstrip(":")] = int(parts[1])
+        total_kb = meminfo.get("MemTotal", 0)
+        avail_kb = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+        if total_kb > 0:
+            used_kb = max(0, total_kb - avail_kb)
+            pct = int(round((used_kb / total_kb) * 100))
+            return {
+                "ram_percent": pct,
+                "ram_used_gb": round(used_kb / (1024 ** 2), 1),
+                "ram_free_gb": round(avail_kb / (1024 ** 2), 1),
+                "ram_total_gb": round(total_kb / (1024 ** 2), 1),
+            }
+    except Exception:
+        pass
+    return {"ram_percent": 0, "ram_used_gb": 0.0, "ram_free_gb": 0.0, "ram_total_gb": 0.0}
 
 _history_lock = threading.Lock()
 
@@ -486,7 +565,31 @@ def get_whisper_model():
     return _whisper_model
 
 
+def unload_whisper_model() -> bool:
+    """Выгружает faster-whisper из RAM (0 МБ VRAM)."""
+    global _whisper_model, _whisper_model_name
+    unloaded = False
+    with _whisper_lock:
+        if _whisper_model is not None:
+            _whisper_model = None
+            _whisper_model_name = None
+            unloaded = True
+    if unloaded:
+        gc.collect()
+        set_progress(
+            "whisper",
+            active=False,
+            stage="idle",
+            detail="Выгружен из RAM (сон Зеро 2.0)",
+            percent=0,
+            error=None,
+        )
+        print("[Super-13] Zero 2.0: Whisper unloaded from RAM")
+    return unloaded
+
+
 def _transcribe_file_sync(tmp_path: str, initial_prompt: str) -> str:
+    touch_activity("stt")
     model = get_whisper_model()
     segments, _ = model.transcribe(
         tmp_path,
@@ -522,6 +625,7 @@ async def stt_status() -> JSONResponse:
 
 @app.post("/api/stt/preload")
 async def stt_preload() -> JSONResponse:
+    touch_activity("stt")
     if _whisper_model is not None:
         return JSONResponse({"status": "ready", "model": _whisper_model_name or DEFAULT_STT_MODEL})
     prog = get_progress_snapshot().get("whisper", {})
@@ -1012,6 +1116,7 @@ def upsert_message(
 
 @app.post("/api/chat/stream")
 async def chat_stream(req: ChatRequest) -> StreamingResponse:
+    touch_activity("chat")
     cfg = load_config()
     hist_path = ensure_storage(cfg)
     callsign = cfg.get("callsign", "Борт")
@@ -1276,6 +1381,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 else:
                     yield f"data: {json.dumps({'type': 'hands_blocked', 'reason': msg_p}, ensure_ascii=False)}\n\n"
 
+        touch_activity("chat")
         yield f"data: {json.dumps({'type': 'done', 'session_id': session_id}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
@@ -1966,6 +2072,7 @@ async def delete_concept_image(filename: str) -> JSONResponse:
 
 @app.post("/api/photo/generate")
 async def generate_photo(req: PhotoGenerateRequest) -> JSONResponse:
+    touch_activity("synth")
     raw_prompt = (req.prompt or "").strip()
     if not raw_prompt:
         raise HTTPException(status_code=400, detail="Опиши идею картинки")
@@ -2205,6 +2312,7 @@ async def delete_video_file(filename: str) -> JSONResponse:
 
 @app.post("/api/video/generate")
 async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
+    touch_activity("synth")
     raw_prompt = (req.prompt or "").strip()
     if not raw_prompt:
         raise HTTPException(status_code=400, detail="Опиши сцену для видео")
@@ -2406,23 +2514,35 @@ async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
 
 
 def _background_warmup() -> None:
-    """Тихий фоновый прогрев всех модулей + авто-бэкап/синхрон, пока пользователь осматривается."""
+    """Умный фоновый старт «Зеро 2.0»: проверяет RAM перед загрузкой тяжёлых модулей."""
     time.sleep(0.8)
     try:
         from auto_sync import run_auto_sync
         threading.Thread(target=run_auto_sync, args=(BASE_DIR,), daemon=True).start()
     except Exception as exc:
         print(f"[Super-13] Auto-sync skipped: {exc}")
-    try:
-        get_whisper_model()
-    except Exception as exc:
-        print(f"[Super-13] Warmup Whisper skipped: {exc}")
 
+    # Лёгкий Silero TTS (~100 МБ) прогреваем всегда
     try:
         get_tts_model()
         print("[Super-13] Warmup Silero TTS ready")
     except Exception as exc:
         print(f"[Super-13] Warmup Silero skipped: {exc}")
+
+    mem = get_system_memory_info()
+    ram_pct = int(mem.get("ram_percent", 0))
+    if ram_pct > ZERO_WARMUP_RAM_LIMIT:
+        print(
+            f"[Super-13] Zero 2.0: RAM {ram_pct}% > {ZERO_WARMUP_RAM_LIMIT}% — "
+            "откладываю автозагрузку Whisper и Gemma (поднимутся точечно по запросу)."
+        )
+        return
+
+    try:
+        get_whisper_model()
+        touch_activity("stt")
+    except Exception as exc:
+        print(f"[Super-13] Warmup Whisper skipped: {exc}")
 
     try:
         cfg = load_config()
@@ -2440,9 +2560,162 @@ def _background_warmup() -> None:
                             if loaded:
                                 _run_lms(["unload", "--all"], 25)
                             _run_lms(["load", gemma_key, "--yes"], 120)
+                            touch_activity("chat")
                             print("[Super-13] Warmup Gemma ready")
     except Exception as exc:
         print(f"[Super-13] Warmup LM Studio skipped: {exc}")
+
+
+def _zero_watchdog_tick(now: Optional[float] = None) -> Dict[str, bool]:
+    """Один шаг фонового сторожа «Зеро 2.0» (вынесен отдельно для удобства тестирования)."""
+    cur = time.time() if now is None else now
+    actions = {"llm_unloaded": False, "comfy_stopped": False, "whisper_unloaded": False}
+    with _activity_lock:
+        chat_idle = cur - _activity_ts.get("chat", cur)
+        synth_idle = cur - _activity_ts.get("synth", cur)
+        stt_idle = cur - _activity_ts.get("stt", cur)
+
+    prog = get_progress_snapshot()
+
+    # 1. 15 мин простоя микрофона -> выгружаем Whisper из RAM
+    if (
+        _whisper_model is not None
+        and not prog.get("whisper", {}).get("active")
+        and stt_idle >= ZERO_STT_IDLE_SEC
+    ):
+        if unload_whisper_model():
+            actions["whisper_unloaded"] = True
+
+    # 2. 5 мин простоя Фото/Видео -> завершаем фоновый ComfyUI
+    comfy_busy = bool(prog.get("photo", {}).get("active") or prog.get("video", {}).get("active"))
+    proc = globals().get("_comfy_proc")
+    if proc is not None and proc.poll() is None and not comfy_busy and synth_idle >= ZERO_SYNTH_IDLE_SEC:
+        _terminate_comfy_proc()
+        actions["comfy_stopped"] = True
+        print("[Super-13] Zero 2.0: ComfyUI stopped after 5 min idle")
+
+    # 3. 10 мин простоя чата -> тихо выгружаем LLM из VRAM/RAM
+    if chat_idle >= ZERO_CHAT_IDLE_SEC and find_lms_cli():
+        try:
+            cfg = load_config()
+            lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+            with httpx.Client(timeout=2.0) as client:
+                r = client.get(f"{lm_url}/models")
+                if r.status_code == 200:
+                    loaded = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
+                    if loaded:
+                        _run_lms(["unload", "--all"], 20)
+                        actions["llm_unloaded"] = True
+                        print("[Super-13] Zero 2.0: LLM unloaded after 10 min idle")
+        except Exception:
+            pass
+
+    return actions
+
+
+def _zero_watchdog_loop() -> None:
+    """Фоновый сторож «Зеро 2.0» (проверка каждые 30 сек)."""
+    while True:
+        time.sleep(30.0)
+        try:
+            _zero_watchdog_tick()
+        except Exception as exc:
+            print(f"[Super-13] Zero 2.0 watchdog warning: {exc}")
+
+
+@app.get("/api/system/memory")
+async def system_memory() -> JSONResponse:
+    mem = get_system_memory_info()
+    now = time.time()
+    with _activity_lock:
+        idle = {
+            "chat": max(0, int(now - _activity_ts.get("chat", now))),
+            "synth": max(0, int(now - _activity_ts.get("synth", now))),
+            "stt": max(0, int(now - _activity_ts.get("stt", now))),
+        }
+    proc = globals().get("_comfy_proc")
+    comfy_running = bool(proc is not None and proc.poll() is None)
+    return JSONResponse(
+        {
+            **mem,
+            "whisper_loaded": _whisper_model is not None,
+            "silero_loaded": _tts_model is not None,
+            "comfy_running": comfy_running,
+            "idle_sec": idle,
+        }
+    )
+
+
+@app.post("/api/system/prewarm")
+async def system_prewarm() -> JSONResponse:
+    """Незаметный пре-прогрев Gemma в фоне при фокусе в чате или включении «Свободных рук»."""
+    global _prewarm_last_ts, _prewarm_running
+    touch_activity("chat")
+    if not find_lms_cli():
+        return JSONResponse({"status": "skipped", "reason": "no_lms_cli"})
+
+    cfg = load_config()
+    lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+    loaded = await get_loaded_models(lm_url)
+    if loaded is None:
+        return JSONResponse({"status": "skipped", "reason": "lm_offline"})
+    if len(loaded) > 0:
+        return JSONResponse({"status": "already_ready", "models": loaded})
+
+    now = time.time()
+    with _prewarm_lock:
+        if _prewarm_running or (now - _prewarm_last_ts) < 25.0:
+            return JSONResponse({"status": "throttled"})
+        _prewarm_running = True
+        _prewarm_last_ts = now
+
+    def _bg_prewarm_llm() -> None:
+        global _prewarm_running
+        try:
+            gemma_key = pick_local_model_to_load("local-model", "gemma")
+            if gemma_key:
+                print(f"[Super-13] Zero 2.0 prewarm: waking {gemma_key} in background...")
+                _run_lms(["load", gemma_key, "--yes"], 120)
+                touch_activity("chat")
+        except Exception as exc:
+            print(f"[Super-13] Zero 2.0 prewarm warning: {exc}")
+        finally:
+            with _prewarm_lock:
+                _prewarm_running = False
+
+    threading.Thread(target=_bg_prewarm_llm, daemon=True).start()
+    return JSONResponse({"status": "warming"})
+
+
+@app.post("/api/system/sleep")
+async def system_sleep() -> JSONResponse:
+    """Кнопка «💤 Сон»: мгновенная выгрузка LLM + ComfyUI + Whisper в 1 клик."""
+    unloaded: List[str] = []
+
+    if find_lms_cli():
+        try:
+            await _unload_llm_and_wait_vram()
+            unloaded.append("LLM")
+        except Exception:
+            pass
+
+    proc = globals().get("_comfy_proc")
+    if proc is not None and proc.poll() is None:
+        _terminate_comfy_proc()
+        unloaded.append("ComfyUI")
+
+    if unload_whisper_model():
+        unloaded.append("Whisper")
+
+    gc.collect()
+    mem = get_system_memory_info()
+    return JSONResponse(
+        {
+            "status": "sleeping",
+            "unloaded": unloaded,
+            "memory": mem,
+        }
+    )
 
 
 # === Модуль «Руки» (безопасные действия на ПК по Правилу 1 минуты) ===
@@ -2502,6 +2775,7 @@ async def hands_clear_log() -> JSONResponse:
 @app.on_event("startup")
 async def on_startup_warmup():
     threading.Thread(target=_background_warmup, daemon=True).start()
+    threading.Thread(target=_zero_watchdog_loop, daemon=True).start()
 
 
 static_dir = BASE_DIR / "static"
@@ -2569,6 +2843,7 @@ if __name__ == "__main__":
         port=port,
         reload=False,
     )
+
 
 
 
