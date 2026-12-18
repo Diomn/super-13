@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from hands import HandsController, capture_screen_data_url, extract_hands_proposal
+from telegram_bridge import TelegramBridge
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -36,7 +37,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.14.1-HANDS-2"
+APP_VERSION = "1.15.0-TELEGRAM"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -405,6 +406,77 @@ async def get_loaded_models(lm_url: str) -> Optional[List[str]]:
 
 app = FastAPI(title="Сверх-13 — Бортовой комплекс", version=APP_VERSION)
 _hands = HandsController(BASE_DIR)
+
+
+async def _tg_chat_with_gemma(user_text: str) -> str:
+    touch_activity("chat")
+    cfg = load_config()
+    lm_url = cfg.get("lm_studio", {}).get("base_url", "http://127.0.0.1:1234/v1").rstrip("/")
+    loaded = await get_loaded_models(lm_url)
+    if not loaded and find_lms_cli():
+        target = await asyncio.to_thread(pick_local_model_to_load, "local-model", "gemma")
+        if target:
+            await asyncio.to_thread(_run_lms, ["load", target, "--yes"], 120)
+            loaded = await get_loaded_models(lm_url)
+    if not loaded:
+        return "Локальное ядро LM Studio сейчас спит или офлайн."
+    roles = build_role_prompts(cfg.get("callsign", "Борт"))
+    payload = {
+        "model": loaded[0],
+        "messages": [
+            {"role": "system", "content": roles["bort"]["system_prompt"] + " Ты отвечаешь пользователю в Telegram, будь краток и по делу."},
+            {"role": "user", "content": user_text},
+        ],
+        "temperature": 0.7,
+        "max_tokens": 420,
+        "stream": False,
+        "reasoning_effort": "none",
+        "budget_tokens": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.post(f"{lm_url}/chat/completions", json=payload)
+        if r.status_code != 200:
+            return f"Ошибка LM Studio (HTTP {r.status_code})"
+        txt = r.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+        return re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
+
+
+def _tg_stt_sync(audio_path: str) -> str:
+    return _transcribe_file_sync(audio_path, build_stt_initial_prompt())
+
+
+async def _tg_photo_handler(prompt: str) -> Optional[Path]:
+    try:
+        resp = await generate_photo(PhotoGenerateRequest(prompt=prompt))
+        data = json.loads(resp.body.decode("utf-8"))
+        fname = data.get("filename")
+        return (CONCEPTS_DIR / fname) if fname else None
+    except Exception:
+        return None
+
+
+async def _tg_sleep_handler() -> str:
+    resp = await system_sleep()
+    data = json.loads(resp.body.decode("utf-8"))
+    freed = ", ".join(data.get("unloaded") or []) or "модули уже спали"
+    return f"Сон Зеро 2.0 выполнен ({freed})."
+
+
+_telegram = TelegramBridge(
+    BASE_DIR,
+    chat_handler=_tg_chat_with_gemma,
+    stt_handler=_tg_stt_sync,
+    photo_handler=_tg_photo_handler,
+    sleep_handler=_tg_sleep_handler,
+)
+
+
+def _hands_telegram_sender_sync(recipient: str, text: str) -> str:
+    return asyncio.run(_telegram.send_message_to_contact(recipient, text))
+
+
+_hands._telegram_sender = _hands_telegram_sender_sync
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -448,6 +520,7 @@ atexit.register(_terminate_comfy_proc)
 
 
 def _do_shutdown() -> None:
+    _telegram.stop_polling()
     _terminate_comfy_proc()
     try:
         from auto_sync import run_auto_sync
@@ -1154,6 +1227,8 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
             "КРИТИЧЕСКОЕ ПРАВИЛО 4 (КНОПКИ В ЛЮБЫХ ПРИЛОЖЕНИЯХ — UI AUTOMATION): если нужно нажать конкретную кнопку внутри любого окна "
             "(например, «Подключиться» в VPN, «Играть» в плеере, «Отправить») — используй ui_click: "
             '[[HANDS: {"action": "ui_click", "window_title": "RedShield VPN", "button_name": "Подключиться", "reason": "Подключить VPN"}]]. '
+            "КРИТИЧЕСКОЕ ПРАВИЛО 5 (ОТПРАВКА В TELEGRAM): если пользователь просит написать/отправить сообщение контакту в Telegram (например, «напиши Сане в телеге, что я скоро буду») — используй telegram_send (строго с подтверждением): "
+            '[[HANDS: {"action": "telegram_send", "recipient": "Саня", "text": "Скоро буду", "reason": "Отправить сообщение в Telegram"}]] '
             "Никогда не придумывай опасные команды удаления или изменения системы."
         )
 
@@ -2253,6 +2328,8 @@ async def generate_photo(req: PhotoGenerateRequest) -> JSONResponse:
         items.insert(0, entry)
         _save_concepts_meta(items)
 
+        if _telegram.auto_send_media:
+            asyncio.create_task(_telegram.send_photo_to_owner(CONCEPTS_DIR / local_name, caption=f"🎨 {raw_prompt[:200]}"))
         set_progress("photo", active=False, stage="ready", percent=100, detail="Готово!")
         return JSONResponse(entry)
     except HTTPException:
@@ -2508,6 +2585,8 @@ async def generate_video(req: VideoGenerateRequest) -> JSONResponse:
         items.insert(0, entry)
         _save_videos_meta(items)
 
+        if _telegram.auto_send_media:
+            asyncio.create_task(_telegram.send_video_to_owner(VIDEOS_DIR / local_name, caption=f"🎬 {raw_prompt[:200]}"))
         set_progress("video", active=False, stage="ready", percent=100, detail="Ролик готов!")
         return JSONResponse(entry)
     except HTTPException:
@@ -2809,10 +2888,58 @@ async def save_default_apps(req: DefaultAppsRequest) -> JSONResponse:
     return JSONResponse({"status": "saved", "default_apps": clean})
 
 
+# === Модуль «Связной» (Telegram Bot API + Client API) ===
+class TelegramConfigRequest(BaseModel):
+    bot_token: Optional[str] = None
+    owner_user_id: Optional[str] = None
+    auto_send_media: Optional[bool] = None
+    api_id: Optional[str] = None
+    api_hash: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class TelegramToggleRequest(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/telegram/status")
+async def telegram_status() -> JSONResponse:
+    return JSONResponse(_telegram.get_public_status())
+
+
+@app.post("/api/telegram/config")
+async def telegram_save_config(req: TelegramConfigRequest) -> JSONResponse:
+    return JSONResponse(_telegram.update_config(req.model_dump(exclude_none=True)))
+
+
+@app.post("/api/telegram/toggle")
+async def telegram_toggle(req: TelegramToggleRequest) -> JSONResponse:
+    return JSONResponse(_telegram.set_enabled(req.enabled))
+
+
+@app.post("/api/telegram/test")
+async def telegram_test() -> JSONResponse:
+    ok, msg = await _telegram.test_bot_connection()
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return JSONResponse({"status": "ok", "message": msg, "state": _telegram.get_public_status()})
+
+
+@app.get("/api/telegram/unread")
+async def telegram_unread(limit: int = 5) -> JSONResponse:
+    try:
+        items = await _telegram.get_unread_messages(limit=max(1, min(15, limit)))
+        return JSONResponse({"items": items})
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.on_event("startup")
 async def on_startup_warmup():
     threading.Thread(target=_background_warmup, daemon=True).start()
     threading.Thread(target=_zero_watchdog_loop, daemon=True).start()
+    if _telegram.enabled:
+        _telegram.start_polling()
 
 
 static_dir = BASE_DIR / "static"
@@ -2880,6 +3007,7 @@ if __name__ == "__main__":
         port=port,
         reload=False,
     )
+
 
 
 

@@ -114,6 +114,9 @@ const state = {
   handsFreeLastTriggerTs: 0,
   handsFreeLastPhrase: "",
 
+  // Модуль «Связной» (Telegram)
+  telegramEnabled: false,
+
   // Контур «Руки» (безопасные действия на ПК)
   handsEnabled: false,
   handsPending: [],
@@ -569,6 +572,12 @@ function injectUiStyles() {
       border-color: rgba(99, 102, 241, 0.45);
       color: #c7d2fe;
     }
+    .s13-pill-btn.tg-on {
+      border-color: rgba(56, 189, 248, 0.78);
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+    }
     .s13-pill-btn.zero-sleep-btn:hover {
       border-color: rgba(129, 140, 248, 0.85);
       background: rgba(99, 102, 241, 0.18);
@@ -751,6 +760,7 @@ async function init() {
   setInterval(pollSystemMemory, 5000);
   setInterval(pollSystemProgress, 900);
   refreshHandsStatus();
+  refreshTelegramStatus();
   setInterval(tickHandsCountdown, 1000);
   window.addEventListener("focus", checkHealth);
 }
@@ -902,7 +912,15 @@ function mountHeaderControls() {
   sleepBtn.title = "Зеро 2.0: мгновенно выгрузить LLM, ComfyUI и Whisper из RAM/VRAM";
   sleepBtn.onclick = triggerZeroSleep;
 
-  wrap.append(earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, sleepBtn, settingsBtn);
+  const tgToggleBtn = document.createElement("button");
+  tgToggleBtn.type = "button";
+  tgToggleBtn.id = "tgToggleBtn";
+  tgToggleBtn.className = "s13-pill-btn hands-off";
+  tgToggleBtn.textContent = "[ ✈ ТЕЛЕГРАМ: ВЫКЛ ]";
+  tgToggleBtn.title = "Связной: Telegram-пульт с телефона и отправка фото/видео из Синта";
+  tgToggleBtn.onclick = toggleTelegramState;
+
+  wrap.append(earsBtn, handsFreeBtn, ttsBtn, handsToggleBtn, handsPanelBtn, tgToggleBtn, sleepBtn, settingsBtn);
   cluster.insertBefore(wrap, cluster.firstChild);
   updateEarsToggleUI();
   updateHandsFreeToggleUI();
@@ -965,6 +983,7 @@ function mountSettingsModal() {
           <button type="button" class="s13-nav-btn active" data-stab="audio">01 // Аудио</button>
           <button type="button" class="s13-nav-btn" data-stab="ears">02 // Слух (Микрофон)</button>
           <button type="button" class="s13-nav-btn" data-stab="apps">03 // Приложения</button>
+          <button type="button" class="s13-nav-btn" data-stab="telegram">04 // Telegram</button>
         </div>
 
         <div id="settingsPaneAudio" class="s13-modal-pane">
@@ -1078,6 +1097,49 @@ function mountSettingsModal() {
             <button type="button" id="btnSaveDefaultApps" class="s13-action-btn">💾 Сохранить приложения</button>
             <span id="defAppsSaveMsg" style="font-size:11.5px;color:#34d399;align-self:center;"></span>
           </div>
+        </div>
+
+        <div id="settingsPaneTelegram" class="s13-modal-pane hidden">
+          <div id="tgStatusBox" class="s13-info-box">
+            <strong>Статус «Связного»:</strong> проверка...
+          </div>
+          <div class="s13-field">
+            <label class="s13-label" for="tgBotToken">Токен бота (@BotFather) — хранится локально в data/telegram_secret.json</label>
+            <input id="tgBotToken" type="password" class="s13-input" placeholder="123456789:AAH..." autocomplete="off" />
+          </div>
+          <div class="s13-field">
+            <label class="s13-label" for="tgOwnerId">Твой Telegram User ID (owner_user_id — доступ строго 1 человеку)</label>
+            <input id="tgOwnerId" type="text" class="s13-input" placeholder="Например: 123456789 (узнать у @userinfobot)" />
+          </div>
+          <label class="s13-check-row">
+            <input type="checkbox" id="tgAutoMediaCheck" checked />
+            <span>Автоматически присылать готовые фото/видео из «Синта» в Telegram</span>
+          </label>
+          <details style="margin-top:2px;">
+            <summary style="cursor:pointer;font-size:11.5px;color:#82a0b8;user-select:none;">⚙ Контур Б: Аккаунт (опциональный Telethon + Premium transcribeAudio)</summary>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+              <div class="s13-photo-row2">
+                <div class="s13-field">
+                  <label class="s13-label" for="tgApiId">API ID (my.telegram.org)</label>
+                  <input id="tgApiId" type="text" class="s13-input" placeholder="12345678" />
+                </div>
+                <div class="s13-field">
+                  <label class="s13-label" for="tgApiHash">API Hash</label>
+                  <input id="tgApiHash" type="password" class="s13-input" placeholder="a1b2c3d4..." autocomplete="off" />
+                </div>
+              </div>
+              <div class="s13-field">
+                <label class="s13-label" for="tgPhone">Телефон (опционально)</label>
+                <input id="tgPhone" type="text" class="s13-input" placeholder="+7..." />
+              </div>
+            </div>
+          </details>
+          <div class="s13-btn-row">
+            <button type="button" id="btnSaveTelegram" class="s13-action-btn">💾 Сохранить</button>
+            <button type="button" id="btnTestTelegram" class="s13-action-btn ghost">🧪 Проверить связь</button>
+            <button type="button" id="btnToggleTelegramModal" class="s13-action-btn ghost">Включить Telegram</button>
+          </div>
+          <div id="tgSaveMsg" style="font-size:11.5px;color:#34d399;min-height:16px;"></div>
         </div>
       </div>
     </div>
@@ -1221,6 +1283,10 @@ function mountSettingsModal() {
     }
   };
 
+  el("btnSaveTelegram").onclick = saveTelegramConfig;
+  el("btnTestTelegram").onclick = testTelegramConnection;
+  el("btnToggleTelegramModal").onclick = toggleTelegramState;
+
   syncSettingsUI();
 }
 
@@ -1237,6 +1303,7 @@ function syncSettingsTabs() {
   el("settingsPaneAudio").classList.toggle("hidden", state.settingsTab !== "audio");
   el("settingsPaneEars").classList.toggle("hidden", state.settingsTab !== "ears");
   el("settingsPaneApps")?.classList.toggle("hidden", state.settingsTab !== "apps");
+  el("settingsPaneTelegram")?.classList.toggle("hidden", state.settingsTab !== "telegram");
 }
 
 function syncSettingsUI() {
@@ -1269,6 +1336,7 @@ function syncSettingsUI() {
 async function openSettingsModal() {
   syncSettingsUI();
   el("s13SettingsModal").classList.remove("hidden");
+  refreshTelegramStatus();
   try {
     const rApps = await fetch("/api/apps/defaults", { cache: "no-store" });
     if (rApps.ok) {
@@ -3415,6 +3483,7 @@ function renderHandsConfirmCards() {
     window_input: "🖱️ КЛИК / ВВОД В ОКНО",
     media_control: "🎵 АДРЕСНЫЙ ПЛЕЕР (SMTC)",
     ui_click: "🎯 КНОПКА В ОКНЕ (UI AUTO)",
+    telegram_send: "✈ ОТПРАВИТЬ В TELEGRAM",
   };
   state.handsPending.forEach((p) => {
     const card = document.createElement("div");
@@ -3854,8 +3923,130 @@ async function triggerZeroSleep() {
   }
 }
 
+
+/* === Модуль «Связной» (Telegram Bot API + Client API) === */
+function applyTelegramState(data) {
+  if (!data) return;
+  state.telegramEnabled = Boolean(data.enabled);
+  const btn = el("tgToggleBtn");
+  if (btn) {
+    btn.classList.remove("tg-on", "hands-off");
+    if (state.telegramEnabled) {
+      btn.classList.add("tg-on");
+      btn.textContent = "[ ✈ ТЕЛЕГРАМ: ВКЛ ]";
+    } else {
+      btn.classList.add("hands-off");
+      btn.textContent = "[ ✈ ТЕЛЕГРАМ: ВЫКЛ ]";
+    }
+  }
+  const modBtn = el("btnToggleTelegramModal");
+  if (modBtn) {
+    modBtn.textContent = state.telegramEnabled ? "Выключить Telegram" : "Включить Telegram";
+  }
+  const box = el("tgStatusBox");
+  if (box) {
+    const botState = data.bot_connected
+      ? `✓ Подключён (@${data.bot_username || "bot"})`
+      : data.bot_configured
+        ? (state.telegramEnabled ? "⏳ Подключение..." : "Настроен (выключен)")
+        : "Не настроен (укажи токен и owner_id)";
+    const clientState = data.client_available
+      ? (data.client_configured ? "✓ Telethon готов" : "Telethon установлен (нужны api_id / api_hash)")
+      : "Telethon не установлен (опционально: pip install telethon)";
+    const errLine = data.last_error ? `<br><span style="color:#f87171;">Последняя ошибка: ${data.last_error}</span>` : "";
+    box.innerHTML = `<strong>Контур А (Бот):</strong> ${botState}<br><strong>Контур Б (Аккаунт):</strong> ${clientState}${errLine}`;
+  }
+  if (el("tgOwnerId") && document.activeElement !== el("tgOwnerId")) {
+    el("tgOwnerId").value = data.owner_user_id || "";
+  }
+  if (el("tgBotToken") && document.activeElement !== el("tgBotToken") && !el("tgBotToken").value && data.bot_token_masked) {
+    el("tgBotToken").placeholder = `Сохранён (${data.bot_token_masked})`;
+  }
+  if (el("tgAutoMediaCheck")) el("tgAutoMediaCheck").checked = Boolean(data.auto_send_media);
+  if (el("tgApiId") && document.activeElement !== el("tgApiId")) el("tgApiId").value = data.api_id || "";
+  if (el("tgApiHash") && document.activeElement !== el("tgApiHash") && !el("tgApiHash").value && data.api_hash_masked) {
+    el("tgApiHash").placeholder = `Сохранён (${data.api_hash_masked})`;
+  }
+  if (el("tgPhone") && document.activeElement !== el("tgPhone")) el("tgPhone").value = data.phone || "";
+}
+
+async function refreshTelegramStatus() {
+  try {
+    const res = await fetch("/api/telegram/status", { cache: "no-store" });
+    if (res.ok) applyTelegramState(await res.json());
+  } catch {}
+}
+
+async function toggleTelegramState() {
+  try {
+    const res = await fetch("/api/telegram/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !state.telegramEnabled }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      applyTelegramState(data);
+      setComposerHint(
+        data.enabled
+          ? "СВЯЗНОЙ: ТЕЛЕГРАМ ВКЛЮЧЁН // ПРИЁМ КОМАНД С ТЕЛЕФОНА АКТИВЕН"
+          : "СВЯЗНОЙ: ТЕЛЕГРАМ ВЫКЛЮЧЕН"
+      );
+    }
+  } catch {}
+}
+
+async function saveTelegramConfig() {
+  const msg = el("tgSaveMsg");
+  if (msg) { msg.style.color = "#56f0ff"; msg.textContent = "Сохраняю..."; }
+  try {
+    const payload = {
+      owner_user_id: el("tgOwnerId")?.value.trim() || "",
+      auto_send_media: Boolean(el("tgAutoMediaCheck")?.checked),
+      api_id: el("tgApiId")?.value.trim() || "",
+      phone: el("tgPhone")?.value.trim() || "",
+    };
+    const tok = el("tgBotToken")?.value.trim();
+    if (tok) payload.bot_token = tok;
+    const ah = el("tgApiHash")?.value.trim();
+    if (ah) payload.api_hash = ah;
+
+    const res = await fetch("/api/telegram/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      applyTelegramState(await res.json());
+      if (el("tgBotToken")) el("tgBotToken").value = "";
+      if (el("tgApiHash")) el("tgApiHash").value = "";
+      if (msg) { msg.style.color = "#34d399"; msg.textContent = "✓ Сохранено в data/telegram_secret.json (вне Git)"; }
+    }
+  } catch (err) {
+    if (msg) { msg.style.color = "#f87171"; msg.textContent = "Ошибка сохранения: " + err.message; }
+  }
+}
+
+async function testTelegramConnection() {
+  const msg = el("tgSaveMsg");
+  if (msg) { msg.style.color = "#56f0ff"; msg.textContent = "Проверяю связь с Bot API..."; }
+  try {
+    const res = await fetch("/api/telegram/test", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      if (msg) { msg.style.color = "#f87171"; msg.textContent = data.detail || "Ошибка проверки"; }
+      return;
+    }
+    if (data.state) applyTelegramState(data.state);
+    if (msg) { msg.style.color = "#34d399"; msg.textContent = "✓ " + (data.message || "Связь есть!"); }
+  } catch (err) {
+    if (msg) { msg.style.color = "#f87171"; msg.textContent = "Сбой сети: " + err.message; }
+  }
+}
+
 init();
 window.addEventListener("pagehide", () => navigator.sendBeacon("/api/shutdown"));
+
 
 
 

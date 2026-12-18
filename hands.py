@@ -786,6 +786,20 @@ def validate_ui_click(params: Dict[str, Any], default_apps: Optional[Dict[str, s
     }
 
 
+def validate_telegram_send(params: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
+    recipient = str(params.get("recipient") or params.get("to") or "").strip()[:120]
+    text = str(params.get("text") or params.get("message") or "").strip()[:1000]
+    if not recipient:
+        return False, "Не указан получатель сообщения в Telegram (recipient).", {}
+    if not text:
+        return False, "Не указан текст сообщения для Telegram (text).", {}
+    short_t = text if len(text) <= 60 else text[:57] + "..."
+    return True, f"Telegram → {recipient}: «{short_t}»", {
+        "recipient": recipient,
+        "text": text,
+    }
+
+
 def _ps_escape_single(text: str) -> str:
     return (text or "").replace("'", "''")
 
@@ -1086,8 +1100,9 @@ def _win32_press_vk(vk_code: int) -> None:
 class HandsController:
     """Контроллер безопасных действий «Руки» с обязательным подтверждением."""
 
-    def __init__(self, base_dir: Path) -> None:
+    def __init__(self, base_dir: Path, telegram_sender=None) -> None:
         self.base_dir = base_dir
+        self._telegram_sender = telegram_sender
         self.log_path = base_dir / "data" / "hands_log.json"
         self._lock = threading.Lock()
         self.enabled: bool = False  # Всегда ВЫКЛ при старте
@@ -1227,12 +1242,14 @@ class HandsController:
                 ok, summary, clean = validate_media_control(params or {}, default_apps=def_apps)
             elif action_key == "ui_click":
                 ok, summary, clean = validate_ui_click(params or {}, default_apps=def_apps)
+            elif action_key == "telegram_send":
+                ok, summary, clean = validate_telegram_send(params or {})
             else:
                 self._append_log_unlocked(
                     action=action_key or "unknown",
                     summary=f"Неизвестное действие: {action_key}",
                     status="blocked",
-                    result="Разрешены: open_path, run_command, window_input, media_control, ui_click.",
+                    result="Разрешены: open_path, run_command, window_input, media_control, ui_click, telegram_send.",
                     source=source,
                 )
                 return False, f"Неизвестный тип действия: {action_key}", None
@@ -1300,6 +1317,10 @@ class HandsController:
                 res_msg = _win_smtc_media_control(params.get("app", ""), params.get("command", "toggle"))
             elif action == "ui_click":
                 res_msg = _win_uia_click_button(params.get("window_title", ""), params.get("button_name", ""))
+            elif action == "telegram_send":
+                if not self._telegram_sender:
+                    raise RuntimeError("Мост Telegram (Контур Б) не подключён.")
+                res_msg = self._telegram_sender(params.get("recipient", ""), params.get("text", ""))
             else:
                 raise RuntimeError("Неподдерживаемое действие")
 
@@ -1407,6 +1428,7 @@ class HandsController:
             done_steps.append(f"клавиша {params['key'].upper()}")
 
         return "Выполнено: " + ", ".join(done_steps)
+
 
 
 

@@ -17,7 +17,6 @@ output/
 gallery/
 logs/
 *.log
-SUPER13_SNAPSHOT.txt
 
 # === Веса моделей и кэши нейросетей (строго вне Git) ===
 models/
@@ -49,10 +48,14 @@ temp/
 *.mp4
 *.mkv
 
-# === Секреты и локальные переменные ===
+# === Секреты, токены Telegram и сессии (СТРОГО ВНЕ GIT) ===
 .env
 .env.*
 secrets.json
+data/telegram_secret.json
+*telegram_secret*.json
+*.session
+*.session-journal
 
 # === ОС и редакторы ===
 .DS_Store
