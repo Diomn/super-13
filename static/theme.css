@@ -1,127 +1,136 @@
-/* === РУКАВ ДИЗАЙНА «СВЕРХ-13» v2.0 (3 темы: Кризис / Киберпанк / Нью-Вегас + Тень) === */
+/* === РУКАВ ДИЗАЙНА «СВЕРХ-13» v2.1 — STITCH EXACT (Nanosuit / Netrunner / New Vegas + Shadow) === */
 :root,
 html[data-theme="crysis"] {
   --bg-obsidian: #050508;
-  --bg-grid-line: rgba(0, 229, 255, 0.032);
-  --bg-grid-size: 48px;
-  --bg-hex-opacity: 1;
-  --bg-scanline-opacity: 0;
+  --surface: #0B101A;
+  --surface-elevated: #0F1622;
+  --surface-variant: #141D2E;
+  --outline: #1E293B;
 
-  --glass-panel: rgba(11, 16, 26, 0.84);
-  --glass-panel-solid: #0a0f18;
-  --glass-panel-hover: rgba(18, 28, 42, 0.9);
-  --glass-border: rgba(0, 229, 255, 0.16);
-  --glass-border-strong: rgba(0, 229, 255, 0.36);
+  --bg-grid-line: transparent;
+  --bg-grid-size: 48px;
+  --bg-hex-opacity: 0.58;
+  --bg-scanline-opacity: 0;
+  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='34.64' viewBox='0 0 40 34.64'%3E%3Cpath d='M20 0 L40 11.55 L40 23.09 L20 34.64 L0 23.09 L0 11.55 Z' fill='rgba(11,16,26,0.72)' stroke='rgba(0,229,255,0.24)' stroke-width='0.9'/%3E%3Cpath d='M20 3 L37 12.8 L37 21.84 L20 31.64 L3 21.84 L3 12.8 Z' fill='none' stroke='rgba(30,41,59,0.75)' stroke-width='0.7'/%3E%3C/svg%3E");
+  --bg-hex-size: 40px 34.64px;
+  --bg-aura: radial-gradient(circle at 56% 36%, rgba(0, 229, 255, 0.12) 0%, rgba(11, 16, 26, 0.45) 38%, rgba(5, 5, 8, 0.88) 78%);
+
+  --glass-panel: rgba(11, 16, 26, 0.94);
+  --glass-panel-solid: #0F1622;
+  --glass-panel-hover: #141D2E;
+  --glass-border: rgba(30, 41, 59, 0.95);
+  --glass-border-strong: rgba(0, 229, 255, 0.42);
   --glass-blur: 16px;
 
-  --accent-main: #00e5ff;
-  --accent-secondary: #2ee6c5;
-  --accent-amber: #fdaf1e;
-  --accent-violet: #842bd2;
-  --accent-glow: rgba(0, 229, 255, 0.38);
-  --accent-soft: rgba(0, 229, 255, 0.12);
-  --accent-line: linear-gradient(90deg, transparent, #00e5ff, transparent);
+  --accent-main: #00E5FF;
+  --accent-secondary: #2EE6C5;
+  --accent-amber: #FDAF1E;
+  --accent-amber-deep: #F59E0B;
+  --accent-violet: #842BD2;
+  --accent-violet-glow: #A855F7;
+  --accent-glow: rgba(0, 229, 255, 0.42);
+  --accent-soft: rgba(0, 229, 255, 0.14);
+  --accent-line: linear-gradient(90deg, transparent, #00E5FF, transparent);
 
-  --core-center: #fdaf1e;
-  --core-center-glow: rgba(253, 175, 30, 0.65);
-  --core-outer: #00e5ff;
-  --core-outer-glow: rgba(0, 229, 255, 0.34);
+  --core-center: #00E5FF;
+  --core-center-glow: rgba(0, 229, 255, 0.45);
+  --core-outer: #00E5FF;
+  --core-outer-glow: rgba(0, 229, 255, 0.35);
 
-  --text-primary: #eef6f7;
-  --text-secondary: #a8bec2;
-  --text-muted: #6e8591;
-  --status-ok: #10b981;
-  --status-err: #ef4444;
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  --status-ok: #2EE6C5;
+  --status-err: #EF4444;
 
-  --radius-panel: 10px;
-  --radius-control: 7px;
-  --radius-capsule: 22px;
-  --bracket-opacity: 0.72;
+  --radius-panel: 6px;
+  --radius-control: 6px;
+  --radius-capsule: 6px;
+  --bracket-opacity: 1;
 
   --font-display: "Exo 2", "Segoe UI", system-ui, sans-serif;
   --font-main: "Ubuntu", "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
   --font-mono: "Spline Sans Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 }
 
-/* === ТЕМА 2: КИБЕРПАНК 2077 (Нетраннер: скошенные углы + циан и фиолетовый неон) === */
+/* === ТЕМА 2: КИБЕРПАНК 2077 (13_netrunner.html) === */
 html[data-theme="cyberpunk"] {
-  --bg-obsidian: #05040a;
-  --bg-grid-line: rgba(132, 43, 210, 0.055);
-  --bg-hex-opacity: 0.55;
-  --bg-scanline-opacity: 0.18;
+  --bg-obsidian: #050508;
+  --bg-hex-opacity: 0.28;
+  --bg-scanline-opacity: 0;
+  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='41.57' viewBox='0 0 48 41.57'%3E%3Cpath d='M24 0 L48 13.86 L48 27.71 L24 41.57 L0 27.71 L0 13.86 Z' fill='none' stroke='rgba(0,229,255,0.22)' stroke-width='0.8'/%3E%3C/svg%3E");
+  --bg-hex-size: 48px 41.57px;
+  --bg-aura: radial-gradient(circle at 55% 38%, rgba(0, 229, 255, 0.14) 0%, rgba(132, 43, 210, 0.14) 36%, rgba(5, 5, 8, 0.94) 74%);
 
-  --glass-panel: rgba(12, 10, 24, 0.86);
-  --glass-panel-solid: #0b0918;
-  --glass-panel-hover: rgba(22, 16, 44, 0.92);
-  --glass-border: rgba(0, 229, 255, 0.24);
-  --glass-border-strong: rgba(168, 85, 247, 0.52);
+  --glass-panel: rgba(11, 16, 26, 0.88);
+  --glass-panel-solid: #0F1622;
+  --glass-border: rgba(0, 229, 255, 0.28);
+  --glass-border-strong: rgba(168, 85, 247, 0.55);
 
-  --accent-main: #00e5ff;
-  --accent-secondary: #a855f7;
-  --accent-glow: rgba(132, 43, 210, 0.45);
-  --accent-soft: rgba(132, 43, 210, 0.16);
-  --accent-line: linear-gradient(90deg, #00e5ff, #842bd2);
+  --accent-main: #00E5FF;
+  --accent-secondary: #A855F7;
+  --accent-glow: rgba(0, 229, 255, 0.48);
+  --accent-soft: rgba(132, 43, 210, 0.18);
+  --accent-line: linear-gradient(90deg, #00E5FF, #A855F7, #2EE6C5);
 
-  --core-center: #fdaf1e;
-  --core-center-glow: rgba(253, 175, 30, 0.62);
-  --core-outer: #a855f7;
-  --core-outer-glow: rgba(168, 85, 247, 0.42);
+  --core-center: #00E5FF;
+  --core-center-glow: rgba(0, 229, 255, 0.52);
+  --core-outer: #A855F7;
+  --core-outer-glow: rgba(132, 43, 210, 0.45);
 
-  --radius-panel: 4px;
-  --radius-control: 3px;
-  --radius-capsule: 6px;
-  --bracket-opacity: 0.45;
+  --radius-panel: 0px;
+  --radius-control: 0px;
+  --radius-capsule: 0px;
+  --bracket-opacity: 0;
 }
 
-/* === ТЕМА 3: НЬЮ-ВЕГАС 2099 (Тёплый ламповый янтарь + CRT-атмосфера) === */
+/* === ТЕМА 3: НЬЮ-ВЕГАС (13_vegas.html) === */
 html[data-theme="newvegas"] {
-  --bg-obsidian: #070604;
-  --bg-grid-line: rgba(253, 175, 30, 0.038);
-  --bg-hex-opacity: 0.35;
-  --bg-scanline-opacity: 0.45;
+  --bg-obsidian: #050508;
+  --bg-hex-opacity: 0.22;
+  --bg-scanline-opacity: 0.75;
+  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='41.57' viewBox='0 0 48 41.57'%3E%3Cpath d='M24 0 L48 13.86 L48 27.71 L24 41.57 L0 27.71 L0 13.86 Z' fill='none' stroke='rgba(253,175,30,0.16)' stroke-width='0.75'/%3E%3C/svg%3E");
+  --bg-hex-size: 48px 41.57px;
+  --bg-aura: radial-gradient(circle at 55% 38%, rgba(253, 175, 30, 0.14) 0%, rgba(245, 158, 11, 0.06) 34%, rgba(5, 5, 8, 0.94) 72%);
 
-  --glass-panel: rgba(20, 15, 10, 0.86);
-  --glass-panel-solid: #130e09;
-  --glass-panel-hover: rgba(32, 24, 15, 0.92);
-  --glass-border: rgba(253, 175, 30, 0.22);
+  --glass-panel: rgba(11, 16, 26, 0.92);
+  --glass-panel-solid: #0F1622;
+  --glass-border: rgba(253, 175, 30, 0.26);
   --glass-border-strong: rgba(253, 175, 30, 0.48);
 
-  --accent-main: #fdaf1e;
-  --accent-secondary: #f59e0b;
-  --accent-glow: rgba(253, 175, 30, 0.36);
-  --accent-soft: rgba(253, 175, 30, 0.13);
-  --accent-line: linear-gradient(90deg, transparent, #fdaf1e, transparent);
+  --accent-main: #FDAF1E;
+  --accent-secondary: #F59E0B;
+  --accent-glow: rgba(253, 175, 30, 0.45);
+  --accent-soft: rgba(253, 175, 30, 0.16);
+  --accent-line: linear-gradient(90deg, transparent, #FDAF1E, transparent);
 
-  --core-center: #ffd166;
-  --core-center-glow: rgba(253, 175, 30, 0.78);
-  --core-outer: #f59e0b;
-  --core-outer-glow: rgba(245, 158, 11, 0.36);
+  --core-center: #FDAF1E;
+  --core-center-glow: rgba(253, 175, 30, 0.58);
+  --core-outer: #FDAF1E;
+  --core-outer-glow: rgba(245, 158, 11, 0.42);
 
-  --text-primary: #fdf3e1;
-  --text-secondary: #cbb595;
-  --text-muted: #8a765c;
-
-  --radius-panel: 8px;
-  --radius-control: 6px;
-  --radius-capsule: 14px;
-  --bracket-opacity: 0.55;
+  --radius-panel: 12px;
+  --radius-control: 8px;
+  --radius-capsule: 20px;
+  --bracket-opacity: 0;
 }
 
-/* === ДИНАМИЧЕСКИЙ РЕЖИМ «ТЕНЬ» (фиолетовый неон #842BD2 поверх любой темы, янтарный центр ядра остаётся) === */
+/* === ДИНАМИЧЕСКИЙ РЕЖИМ «ТЕНЬ» (фиолетовый #842BD2 + янтарный центр) === */
 html[data-shadow="1"] {
-  --accent-main: #a855f7;
-  --accent-secondary: #c084fc;
-  --accent-glow: rgba(132, 43, 210, 0.48);
-  --accent-soft: rgba(132, 43, 210, 0.18);
-  --glass-border: rgba(168, 85, 247, 0.28);
-  --glass-border-strong: rgba(168, 85, 247, 0.55);
-  --core-outer: #842bd2;
-  --core-outer-glow: rgba(132, 43, 210, 0.48);
+  --accent-main: #A855F7;
+  --accent-secondary: #842BD2;
+  --accent-glow: rgba(132, 43, 210, 0.52);
+  --accent-soft: rgba(132, 43, 210, 0.22);
+  --glass-border-strong: rgba(168, 85, 247, 0.58);
+  --core-outer: #842BD2;
+  --core-outer-glow: rgba(132, 43, 210, 0.52);
 }
 
 html[data-hex="0"] {
   --bg-hex-opacity: 0;
 }
+html[data-core-anim="0"] .orb-ring-cw,
+html[data-core-anim="0"] .orb-ring-ccw,
 html[data-core-anim="0"] .core-ring,
 html[data-core-anim="0"] .core-glow {
   animation-play-state: paused !important;

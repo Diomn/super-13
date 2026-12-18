@@ -1442,3 +1442,446 @@ html[data-theme="cyberpunk"] .s13-synth-bar {
   font-size: 10.5px;
   color: var(--text-muted);
 }
+
+
+/* ============================================================================
+   STITCH EXACT LAYER (v1.17.1-STITCH-EXACT)
+   Direct port from 13_nanosuit / 13_netrunner / 13_vegas / photo / razbor / settings
+   ============================================================================ */
+body {
+  background-color: var(--bg-obsidian);
+  background-image: var(--bg-aura);
+}
+body::before {
+  background-image: var(--bg-hex-svg) !important;
+  background-size: var(--bg-hex-size, 40px 34.64px) !important;
+  opacity: var(--bg-hex-opacity, 0.58) !important;
+}
+body::after {
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(253, 175, 30, 0.03) 0px,
+    rgba(253, 175, 30, 0.03) 1px,
+    rgba(5, 5, 8, 0.22) 1px,
+    rgba(5, 5, 8, 0.22) 3px
+  ) !important;
+  opacity: var(--bg-scanline-opacity, 0) !important;
+}
+
+/* Crysis 2 Matte Armor Plate + Tactical Corner & Pill Brackets */
+.armor-plate,
+.topbar,
+.history-drawer,
+.composer,
+.s13-mode-dock,
+.s13-synth-bar,
+.s13-synth-params {
+  box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.14), inset 0 -1px 0 rgba(5, 5, 8, 0.9), 0 10px 28px rgba(5, 5, 8, 0.92);
+}
+html[data-theme="newvegas"] .topbar,
+html[data-theme="newvegas"] .composer,
+html[data-theme="newvegas"] .s13-mode-dock {
+  box-shadow: inset 0 1px 0 rgba(253, 175, 30, 0.16), 0 10px 28px rgba(5, 5, 8, 0.88);
+}
+
+.hud-bracket-tl { border-top: 2px solid var(--accent-main); border-left: 2px solid var(--accent-main); }
+.hud-bracket-tr { border-top: 2px solid var(--accent-main); border-right: 2px solid var(--accent-main); }
+.hud-bracket-bl { border-bottom: 2px solid var(--accent-main); border-left: 2px solid var(--accent-main); }
+.hud-bracket-br { border-bottom: 2px solid var(--accent-main); border-right: 2px solid var(--accent-main); }
+
+.pill-bracket { position: relative; }
+.pill-bracket::before,
+.pill-bracket::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 4px;
+  pointer-events: none;
+  opacity: var(--bracket-opacity, 1);
+}
+.pill-bracket::before {
+  left: 0;
+  border-left: 1.5px solid var(--accent-main);
+  border-top: 1.5px solid var(--accent-main);
+  border-bottom: 1.5px solid var(--accent-main);
+}
+.pill-bracket::after {
+  right: 0;
+  border-right: 1.5px solid var(--accent-main);
+  border-top: 1.5px solid var(--accent-main);
+  border-bottom: 1.5px solid var(--accent-main);
+}
+
+/* Cyberpunk 2077 Netrunner Chamfers + Glowing Data-Lines */
+html[data-theme="cyberpunk"] .topbar {
+  border-bottom: none;
+}
+html[data-theme="cyberpunk"] .topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #00E5FF, #A855F7, #2EE6C5);
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.6);
+  pointer-events: none;
+}
+html[data-theme="cyberpunk"] .composer::before,
+html[data-theme="cyberpunk"] .s13-synth-bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #00E5FF, #A855F7, #2EE6C5);
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.7);
+  pointer-events: none;
+  z-index: 2;
+}
+html[data-theme="cyberpunk"] .tab-btn,
+html[data-theme="cyberpunk"] .send-btn,
+html[data-theme="cyberpunk"] .s13-pill-btn,
+html[data-theme="cyberpunk"] .s13-mode-dock,
+html[data-theme="cyberpunk"] .s13-synth-params,
+html[data-theme="cyberpunk"] .s13-synth-draw-btn,
+html[data-theme="cyberpunk"] .s13-action-btn,
+html[data-theme="cyberpunk"] .msg {
+  clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  border-radius: 0 !important;
+}
+html[data-theme="cyberpunk"] .voice-pulse-btn,
+html[data-theme="cyberpunk"] .s13-synth-mic-btn,
+html[data-theme="cyberpunk"] .core-label {
+  clip-path: polygon(30% 0%, 70% 0%, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0% 70%, 0% 30%);
+  border-radius: 0 !important;
+}
+
+/* Active Tab Pill — Stitch Exact */
+.tab-btn.active {
+  background: var(--accent-main) !important;
+  color: #050508 !important;
+  border-radius: var(--radius-control, 6px);
+  border-bottom: none !important;
+  box-shadow: 0 0 14px var(--accent-glow);
+  font-weight: 600;
+}
+
+/* Stitch SVG AI Core (БОРТ 13.0) */
+.s13-stitch-core {
+  position: relative;
+  width: 240px !important;
+  height: 240px !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+.s13-stitch-core::before,
+.s13-stitch-core::after {
+  display: none !important;
+}
+.s13-core-br {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+  opacity: var(--bracket-opacity, 1);
+}
+.s13-core-br.hud-bracket-tl { top: 0; left: 0; }
+.s13-core-br.hud-bracket-tr { top: 0; right: 0; }
+.s13-core-br.hud-bracket-bl { bottom: 0; left: 0; }
+.s13-core-br.hud-bracket-br { bottom: 0; right: 0; }
+
+.s13-core-aura {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--core-outer-glow) 0%, transparent 72%);
+  pointer-events: none;
+}
+.s13-core-svg {
+  width: 224px;
+  height: 224px;
+  position: relative;
+  z-index: 1;
+}
+.s13-cyber-hex, .s13-core-cross-h { opacity: 0; }
+html[data-theme="cyberpunk"] .s13-cyber-hex,
+html[data-theme="cyberpunk"] .s13-core-cross-h { opacity: 1; }
+
+@keyframes s13-orbit-cw { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes s13-orbit-ccw { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+.orb-ring-cw { transform-box: fill-box; transform-origin: center; animation: s13-orbit-cw 28s linear infinite; }
+.orb-ring-ccw { transform-box: fill-box; transform-origin: center; animation: s13-orbit-ccw 19s linear infinite; }
+
+.s13-stitch-core .core-label {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 80px;
+  height: 80px;
+  background: rgba(11, 16, 26, 0.96);
+  border: 1.5px solid var(--core-center);
+  box-shadow: 0 0 26px var(--core-center-glow);
+  color: var(--core-center);
+}
+.s13-stitch-core .core-label span { font-size: 16px; font-weight: 800; }
+.s13-stitch-core .core-label small { color: var(--text-primary); opacity: 0.9; }
+
+/* Equalizer Bars (Stitch Exact) */
+@keyframes s13-eq-bar { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
+.s13-eq-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 24px;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+.s13-eq-bars span {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--accent-main);
+  transform-origin: bottom;
+}
+.s13-eq-bars .eq-bar-1 { height: 14px; animation: s13-eq-bar 0.9s ease-in-out infinite; }
+.s13-eq-bars .eq-bar-2 { height: 22px; background: var(--accent-secondary); animation: s13-eq-bar 0.65s ease-in-out 0.15s infinite; }
+.s13-eq-bars .eq-bar-3 { height: 18px; animation: s13-eq-bar 0.8s ease-in-out 0.3s infinite; }
+.s13-eq-bars .eq-bar-4 { height: 11px; animation: s13-eq-bar 0.7s ease-in-out 0.1s infinite; }
+
+/* Photo Tab — Stitch Exact Inline Progress Laser Edge & Gallery Glass Cards */
+@keyframes inlineProgressEdge {
+  0%, 100% { opacity: 0.72; box-shadow: 0 0 8px rgba(253, 175, 30, 0.85), 0 0 14px rgba(0, 229, 255, 0.45); }
+  50% { opacity: 1; box-shadow: 0 0 14px rgba(0, 229, 255, 0.95), 0 0 22px rgba(253, 175, 30, 0.85); }
+}
+@keyframes synthDotPulse {
+  0%, 100% { opacity: 0.55; box-shadow: 0 0 4px rgba(253, 175, 30, 0.5); transform: scale(0.92); }
+  50% { opacity: 1; box-shadow: 0 0 10px rgba(253, 175, 30, 0.95); transform: scale(1.15); }
+}
+.s13-inline-prog {
+  background: linear-gradient(90deg, rgba(253, 175, 30, 0.08) 0%, rgba(253, 175, 30, 0.18) 100%) !important;
+  border-right: none !important;
+}
+.s13-inline-prog::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 2px;
+  background: linear-gradient(180deg, #00E5FF 0%, #FDAF1E 50%, #00E5FF 100%);
+  animation: inlineProgressEdge 2.2s ease-in-out infinite;
+}
+.synth-dot-pulse {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: #FDAF1E;
+  animation: synthDotPulse 1.8s ease-in-out infinite;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.s13-art-card {
+  border: 1px solid rgba(46, 230, 197, 0.18) !important;
+  box-shadow: 0 10px 28px rgba(5, 5, 8, 0.88);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 260ms ease !important;
+}
+.s13-art-card:hover {
+  transform: translateY(-4px) !important;
+  border-color: rgba(0, 229, 255, 0.72) !important;
+  box-shadow: 0 14px 32px rgba(5, 5, 8, 0.94), 0 0 18px rgba(0, 229, 255, 0.24) !important;
+}
+
+/* Разбор Tab — Stitch Exact Quartz Scan Beam & Status Dot */
+.s13-inspect-scan { position: relative; overflow: hidden; }
+@keyframes quartzScanBeam {
+  0% { top: -14%; opacity: 0; }
+  12% { opacity: 0.75; }
+  88% { opacity: 0.75; }
+  100% { top: 102%; opacity: 0; }
+}
+.quartz-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 40px;
+  background: linear-gradient(to bottom, transparent 0%, rgba(0, 229, 255, 0.1) 70%, rgba(0, 229, 255, 0.55) 97%, #00E5FF 100%);
+  animation: quartzScanBeam 4.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  pointer-events: none;
+  z-index: 1;
+}
+@keyframes quartzDotPulse {
+  0%, 100% { opacity: 0.6; box-shadow: 0 0 4px rgba(0, 229, 255, 0.55); transform: scale(0.92); }
+  50% { opacity: 1; box-shadow: 0 0 11px rgba(0, 229, 255, 0.95); transform: scale(1.15); }
+}
+.s13-quartz-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-main);
+  letter-spacing: 0.06em;
+}
+.quartz-dot-pulse {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  background: var(--accent-main);
+  animation: quartzDotPulse 2.1s ease-in-out infinite;
+}
+
+/* Settings Modal — EXACT Pure CSS Keyframes from settings.html */
+@keyframes crysis-scanline {
+  0% { transform: translateY(-10px); opacity: 0; }
+  15% { opacity: 0.85; }
+  85% { opacity: 0.85; }
+  100% { transform: translateY(62px); opacity: 0; }
+}
+@keyframes crysis-orb-pulse {
+  0%, 100% { transform: rotate(0deg) scale(1); box-shadow: 0 0 6px rgba(0, 229, 255, 0.45); }
+  50% { transform: rotate(180deg) scale(1.12); box-shadow: 0 0 14px rgba(0, 229, 255, 0.85); }
+}
+@keyframes crysis-bar-pulse {
+  0%, 100% { transform: scaleX(0.72); opacity: 0.65; }
+  50% { transform: scaleX(1); opacity: 1; }
+}
+@keyframes cyber-border-sheen {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+@keyframes cyber-data-stream {
+  0%, 100% { transform: scaleX(0.45); opacity: 0.55; }
+  45% { transform: scaleX(1); opacity: 1; }
+}
+@keyframes crt-scanline-roll {
+  0% { background-position: 0 0; }
+  100% { background-position: 0 16px; }
+}
+@keyframes vacuum-tube-glow {
+  0%, 100% { box-shadow: 0 0 6px rgba(253, 175, 30, 0.45), inset 0 0 4px rgba(253, 175, 30, 0.4); opacity: 0.85; }
+  50% { box-shadow: 0 0 16px rgba(253, 175, 30, 0.95), inset 0 0 8px rgba(245, 158, 11, 0.85); opacity: 1; }
+}
+@keyframes save-shimmer-sweep {
+  0% { transform: translateX(-140%) skewX(-22deg); }
+  100% { transform: translateX(240%) skewX(-22deg); }
+}
+
+.s13-theme-card[data-theme-opt="crysis"] .s13-theme-preview::after {
+  width: 100% !important;
+  height: 2px !important;
+  top: 0 !important;
+  bottom: auto !important;
+  background: linear-gradient(90deg, transparent, #00E5FF, transparent) !important;
+  box-shadow: 0 0 8px #00E5FF;
+  transform: translateY(-10px);
+  opacity: 0;
+}
+.s13-theme-card[data-theme-opt="crysis"]:hover .s13-theme-preview::after,
+.s13-theme-card[data-theme-opt="crysis"].active .s13-theme-preview::after {
+  animation: crysis-scanline 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite !important;
+}
+.s13-theme-card[data-theme-opt="crysis"]:hover .s13-tp-orb,
+.s13-theme-card[data-theme-opt="crysis"].active .s13-tp-orb {
+  animation: crysis-orb-pulse 4s linear infinite !important;
+}
+.s13-theme-card[data-theme-opt="crysis"]:hover .s13-tp-bars i,
+.s13-theme-card[data-theme-opt="crysis"].active .s13-tp-bars i {
+  transform-origin: left;
+  animation: crysis-bar-pulse 2.2s ease-in-out infinite !important;
+}
+
+.s13-theme-card[data-theme-opt="cyberpunk"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: linear-gradient(90deg, #00E5FF, #842BD2, #A855F7, #00E5FF);
+  background-size: 200% 100%;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  pointer-events: none;
+}
+.s13-theme-card[data-theme-opt="cyberpunk"]:hover::before,
+.s13-theme-card[data-theme-opt="cyberpunk"].active::before {
+  opacity: 1;
+  animation: cyber-border-sheen 1.6s linear infinite;
+}
+.s13-theme-card[data-theme-opt="cyberpunk"]:hover .s13-tp-bars i,
+.s13-theme-card[data-theme-opt="cyberpunk"].active .s13-tp-bars i {
+  transform-origin: left;
+  animation: cyber-data-stream 0.85s ease-in-out infinite !important;
+}
+
+.s13-theme-card[data-theme-opt="newvegas"] .s13-theme-preview::after {
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+.s13-theme-card[data-theme-opt="newvegas"]:hover .s13-theme-preview::after,
+.s13-theme-card[data-theme-opt="newvegas"].active .s13-theme-preview::after {
+  opacity: 1 !important;
+  animation: crt-scanline-roll 0.9s linear infinite !important;
+}
+.s13-theme-card[data-theme-opt="newvegas"]:hover .s13-tp-orb,
+.s13-theme-card[data-theme-opt="newvegas"].active .s13-tp-orb {
+  animation: vacuum-tube-glow 1.8s ease-in-out infinite !important;
+}
+
+.btn-save-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.btn-save-shimmer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.48), transparent);
+  transform: translateX(-140%) skewX(-22deg);
+  pointer-events: none;
+}
+.btn-save-shimmer:hover::after {
+  animation: save-shimmer-sweep 0.85s ease-out forwards;
+}
+
+.s13-zoom-pill {
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 220ms ease, border-color 220ms ease !important;
+}
+.s13-zoom-pill:hover {
+  transform: translateY(-2px) !important;
+  box-shadow: 0 4px 14px rgba(0, 229, 255, 0.28);
+}
+
+/* Override hardcoded inline-style accent colors in app.js with theme variables */
+.s13-modal {
+  background: rgba(15, 22, 34, 0.94) !important;
+  backdrop-filter: blur(18px);
+  border-color: var(--glass-border-strong) !important;
+  box-shadow: 0 24px 64px rgba(5, 5, 8, 0.95), 0 0 36px var(--accent-soft), inset 0 1px 0 var(--accent-soft) !important;
+}
+.s13-modal-title, .s13-val { color: var(--accent-main) !important; }
+.s13-nav-btn.active {
+  color: var(--accent-main) !important;
+  background: var(--accent-soft) !important;
+  border-color: var(--glass-border-strong) !important;
+}
+.s13-action-btn {
+  background: var(--accent-soft) !important;
+  border-color: var(--glass-border-strong) !important;
+  color: var(--accent-main) !important;
+}
+.voice-pulse-btn {
+  border-color: var(--accent-main) !important;
+  box-shadow: 0 0 20px var(--accent-glow) !important;
+}

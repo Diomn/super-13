@@ -920,7 +920,7 @@ async function pollSystemProgress() {
         const pct = typeof photoTask.percent === "number" ? Math.max(8, Math.min(100, photoTask.percent)) : 35;
         pFill.style.width = `${pct}%`;
         pFill.classList.add("active");
-        pBadge.textContent = `СИНТЕЗ ${pct}%`;
+        pBadge.innerHTML = `<i class="synth-dot-pulse"></i>СИНТЕЗ ${pct}%`;
         pBadge.classList.remove("hidden");
       } else {
         pFill.classList.remove("active");
@@ -1070,7 +1070,7 @@ function mountHeaderControls() {
   if (chatForm && !el("s13ModeDock")) {
     const dock = document.createElement("div");
     dock.id = "s13ModeDock";
-    dock.className = "s13-mode-dock";
+    dock.className = "s13-mode-dock pill-bracket";
     const sep1 = document.createElement("span");
     sep1.className = "s13-dock-sep";
     const sep2 = document.createElement("span");
@@ -1392,7 +1392,7 @@ function mountSettingsModal() {
       </div>
       <div class="s13-modal-foot">
         <span class="s13-foot-hint">Esc — закрыть • Все изменения применяются сразу</span>
-        <button type="button" id="btnCloseSettingsDone" class="s13-action-btn">✓ Готово</button>
+        <button type="button" id="btnCloseSettingsDone" class="s13-action-btn btn-save-shimmer">✓ Сохранить</button>
       </div>
     </div>
   `;
@@ -2987,7 +2987,7 @@ function mountPhotoTab() {
       </div>
 
       <div class="s13-synth-dock">
-        <div class="s13-synth-params">
+        <div class="s13-synth-params pill-bracket">
           <select id="photoCkptSelect" class="s13-synth-select" title="Модель в ComfyUI">
             <option value="">Авто (Z-Image → FLUX.2 → Qwen)</option>
           </select>
@@ -3011,7 +3011,7 @@ function mountPhotoTab() {
         <div class="s13-synth-bar">
           <div id="s13PhotoProgressFill" class="s13-inline-prog"></div>
           <textarea id="photoPromptInput" rows="1" class="s13-synth-input" placeholder="Промпт (RU / EN)... (Enter — нарисовать)"></textarea>
-          <span id="s13PhotoProgressBadge" class="s13-inline-badge hidden">СИНТЕЗ 0%</span>
+          <span id="s13PhotoProgressBadge" class="s13-inline-badge hidden"><i class="synth-dot-pulse"></i>СИНТЕЗ 0%</span>
           <button type="button" id="btnGenPhoto" class="s13-synth-draw-btn">✦ Нарисовать</button>
           <button type="button" id="btnPhotoMic" class="s13-synth-mic-btn" title="Надиктовать промпт голосом (локальный Whisper CPU)">🎤</button>
         </div>

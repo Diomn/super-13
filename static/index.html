@@ -27,7 +27,7 @@
           <div>
             <div class="brand-title">
               <span id="platformTitle">СВЕРХ-13</span>
-              <span class="version-pill" id="versionPill">1.17.0</span>
+              <span class="version-pill" id="versionPill">1.17.1</span>
             </div>
             <div class="brand-sub">Позывной: <strong id="callsignLabel">Борт</strong></div>
           </div>
@@ -57,18 +57,37 @@
         <div class="chat-stage">
           <!-- Изолированный модуль квантового ядра (можно подменить на Canvas/WebGL) -->
           <div id="quantumCoreWrap" class="quantum-core-wrap">
-            <div class="quantum-core">
-              <div class="core-ring ring-1"></div>
-              <div class="core-ring ring-2"></div>
-              <div class="core-ring ring-3"></div>
-              <div class="core-orbit"></div>
-              <div class="core-glow"></div>
+            <div class="quantum-core s13-stitch-core">
+              <span class="hud-bracket-tl s13-core-br"></span>
+              <span class="hud-bracket-tr s13-core-br"></span>
+              <span class="hud-bracket-bl s13-core-br"></span>
+              <span class="hud-bracket-br s13-core-br"></span>
+              <div class="s13-core-aura"></div>
+              <svg class="s13-core-svg" viewBox="0 0 224 224" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <g class="orb-ring-cw">
+                  <circle cx="112" cy="112" r="102" stroke="var(--core-outer)" stroke-opacity="0.48" stroke-width="1.5" stroke-dasharray="32 10 6 10"></circle>
+                  <circle cx="112" cy="112" r="94" stroke="var(--accent-secondary)" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="3 7"></circle>
+                  <line x1="112" y1="4" x2="112" y2="16" stroke="var(--core-outer)" stroke-width="2"></line>
+                  <line x1="112" y1="208" x2="112" y2="220" stroke="var(--core-outer)" stroke-width="2"></line>
+                  <line x1="4" y1="112" x2="16" y2="112" stroke="var(--accent-secondary)" stroke-width="2" class="s13-core-cross-h"></line>
+                  <line x1="208" y1="112" x2="220" y2="112" stroke="var(--accent-secondary)" stroke-width="2" class="s13-core-cross-h"></line>
+                </g>
+                <g class="orb-ring-ccw">
+                  <circle cx="112" cy="112" r="80" stroke="var(--core-outer)" stroke-opacity="0.78" stroke-width="2" stroke-dasharray="48 18 10 18"></circle>
+                  <circle cx="112" cy="112" r="68" stroke="#1E293B" stroke-opacity="0.95" stroke-width="3"></circle>
+                  <circle cx="112" cy="112" r="68" stroke="var(--accent-main)" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="14 14"></circle>
+                  <polygon class="s13-cyber-hex" points="112,30 183,71 183,153 112,194 41,153 41,71" stroke="#A855F7" stroke-opacity="0.75" stroke-width="1.8" stroke-dasharray="34 14 8 14"></polygon>
+                </g>
+                <circle cx="112" cy="112" r="50" fill="rgba(11, 16, 26, 0.94)" stroke="var(--core-outer)" stroke-opacity="0.88" stroke-width="2"></circle>
+                <path d="M 112 62 A 50 50 0 0 1 156 88" stroke="#FDAF1E" stroke-width="2.5" stroke-linecap="square"></path>
+                <circle cx="112" cy="112" r="38" fill="var(--core-center-glow)" fill-opacity="0.28"></circle>
+              </svg>
               <div class="core-label"><span>БОРТ</span><small>13.0</small></div>
             </div>
             <div class="welcome-copy">
               <h1>СВЕРХ-13 — Бортовой комплекс на связи</h1>
               <p>Единый <strong id="welcomeCallsign">Борт</strong> на связи. Режим <strong>Тень</strong> (без цензуры) — в док-панели внизу, <strong>Кварц</strong> работает под капотом вкладки «Разбор».</p>
-              <span class="welcome-tech">КВАНТОВЫЙ ИНТЕРФЕЙС // СТАТУС: СОПРЯЖЕНИЕ УСТАНОВЛЕНО // CORE v1.17.0 // НЬЮ-ВЕГАС 2099</span>
+              <span class="welcome-tech">КВАНТОВЫЙ ИНТЕРФЕЙС // СТАТУС: СОПРЯЖЕНИЕ УСТАНОВЛЕНО // CORE v1.17.1 // STITCH EXACT</span>
             </div>
           </div>
 
@@ -83,6 +102,9 @@
               </span>
             </button>
             <textarea id="chatInput" rows="1" placeholder="Напиши команду или вопрос (Enter — отправить, Shift+Enter — перенос)..."></textarea>
+            <div class="s13-eq-bars" aria-hidden="true">
+              <span class="eq-bar-1"></span><span class="eq-bar-2"></span><span class="eq-bar-3"></span><span class="eq-bar-4"></span>
+            </div>
             <button type="submit" id="sendBtn" class="send-btn">Отправить <span>›</span></button>
           </div>
           <div class="composer-hint">СВЕРХ-13 // АВТОНОМНЫЙ РЕЖИМ // ОЖИДАНИЕ ВВОДА...</div>
@@ -91,7 +113,7 @@
 
       <main id="tab-inspect" class="tab-panel">
         <div class="inspect-grid">
-          <div class="inspect-source">
+          <div class="inspect-source s13-inspect-scan"><div class="quartz-scan-beam" aria-hidden="true"></div>
             <div class="panel-head">
               <span>Материал для разбора (код, лог, текст или скриншот)</span>
               <label class="file-upload-btn">
@@ -110,7 +132,7 @@
             </div>
           </div>
           <div class="inspect-output">
-            <div class="panel-head"><span>Заключение модуля</span></div>
+            <div class="panel-head"><span class="s13-quartz-badge"><i class="quartz-dot-pulse"></i> КВАРЦ • АНАЛИЗ</span></div>
             <div id="inspectResult" class="inspect-result">Результат разбора появится здесь...</div>
           </div>
         </div>
