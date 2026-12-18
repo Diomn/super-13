@@ -1,10 +1,12 @@
-"""Автономная система памяти и бэкапов «Сверх-13» (Чёрный Ящик + Версионирование + GitHub).
+"""Автономная система памяти и бэкапов «Сверх-13» (Чёрный Ящик 2.0: Двойной снэпшот + Бэкапы + GitHub).
 
-Запускается тихо в фоне при каждом старте пульта:
+Запускается тихо в фоне при старте и закрытии пульта:
 1. Читает актуальную APP_VERSION прямо из server.py.
-2. Собирает единый снимок кода и базы знаний SUPER13_SNAPSHOT.txt с номером версии в шапке.
-3. Если в коде или docs/ есть изменения — кладёт локальный бэкап в backups/v{VERSION}_{DATE}/ (хранит последние 20).
-4. Если настроен Git — тихо коммитит с номером версии и пушит на GitHub (при офлайне не падает).
+2. Собирает ДВА лёгких профильных снимка (чтобы ничего не обрезалось в чатах ИИ):
+   - SUPER13_BACKEND_SNAPSHOT.txt (документация, config.json, Python-ядро и тесты)
+   - SUPER13_UI_SNAPSHOT.txt (docs/DESIGN.md и весь фронтенд static/*)
+3. При изменениях кладёт локальный бэкап в backups/v{VERSION}_{DATE}/ (хранит последние 20).
+4. Если настроен Git — тихо коммитит и пушит на GitHub (при офлайне не падает).
 """
 
 import datetime
@@ -15,7 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SNAPSHOT_FILES: List[str] = [
+BACKEND_SNAPSHOT_FILES: List[str] = [
     "docs/ROADMAP.md",
     "docs/CHRONICLE.md",
     "docs/LESSONS.md",
@@ -27,11 +29,17 @@ SNAPSHOT_FILES: List[str] = [
     "telegram_bridge.py",
     "auto_sync.py",
     "tests/smoke_test.py",
+]
+
+UI_SNAPSHOT_FILES: List[str] = [
+    "docs/DESIGN.md",
     "static/index.html",
     "static/app.js",
     "static/style.css",
     "static/theme.css",
 ]
+
+SNAPSHOT_FILES: List[str] = BACKEND_SNAPSHOT_FILES + UI_SNAPSHOT_FILES
 
 MAX_LOCAL_BACKUPS = 20
 VERSION_RE = re.compile(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
@@ -87,22 +95,54 @@ def _format_session_summary(session_summary: Optional[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _write_snapshot_file(
+    base_dir: Path,
+    filename: str,
+    title: str,
+    file_list: List[str],
+    version: str,
+    session_summary: Optional[Dict[str, Any]] = None,
+) -> None:
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    parts = [f"# {title} | {version} | {now_str}"]
+    summary_block = _format_session_summary(session_summary)
+    if summary_block:
+        parts.append(summary_block)
+    for rel in file_list:
+        p = base_dir / rel
+        if p.exists() and p.is_file():
+            text = p.read_text(encoding="utf-8", errors="replace")
+            parts.append(f"\n===== FILE: {rel} =====\n{text}")
+    (base_dir / filename).write_text("\n".join(parts), encoding="utf-8")
+
+
 def _build_snapshot(
     base_dir: Path,
     version: str,
     session_summary: Optional[Dict[str, Any]] = None,
 ) -> None:
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    parts = [f"# SUPER-13 FULL SNAPSHOT | {version} | {now_str}"]
-    summary_block = _format_session_summary(session_summary)
-    if summary_block:
-        parts.append(summary_block)
-    for rel in SNAPSHOT_FILES:
-        p = base_dir / rel
-        if p.exists() and p.is_file():
-            text = p.read_text(encoding="utf-8", errors="replace")
-            parts.append(f"\n===== FILE: {rel} =====\n{text}")
-    (base_dir / "SUPER13_SNAPSHOT.txt").write_text("\n".join(parts), encoding="utf-8")
+    _write_snapshot_file(
+        base_dir,
+        "SUPER13_BACKEND_SNAPSHOT.txt",
+        "SUPER-13 BACKEND SNAPSHOT",
+        BACKEND_SNAPSHOT_FILES,
+        version,
+        session_summary=session_summary,
+    )
+    _write_snapshot_file(
+        base_dir,
+        "SUPER13_UI_SNAPSHOT.txt",
+        "SUPER-13 UI SNAPSHOT",
+        UI_SNAPSHOT_FILES,
+        version,
+        session_summary=None,
+    )
+    legacy_snap = base_dir / "SUPER13_SNAPSHOT.txt"
+    if legacy_snap.exists():
+        try:
+            legacy_snap.unlink()
+        except OSError:
+            pass
 
 
 def _make_local_backup(base_dir: Path, version: str) -> Path:
@@ -184,10 +224,11 @@ def run_auto_sync(
         current_hash = _compute_state_hash(base_dir)
         last_hash = state_file.read_text(encoding="utf-8").strip() if state_file.exists() else ""
 
-        snapshot_path = base_dir / "SUPER13_SNAPSHOT.txt"
+        backend_snap = base_dir / "SUPER13_BACKEND_SNAPSHOT.txt"
+        ui_snap = base_dir / "SUPER13_UI_SNAPSHOT.txt"
         changed = (current_hash != last_hash)
 
-        if force_snapshot or changed or not snapshot_path.exists():
+        if force_snapshot or changed or not backend_snap.exists() or not ui_snap.exists():
             _build_snapshot(base_dir, version, session_summary=session_summary)
 
         if changed:
@@ -200,6 +241,3 @@ def run_auto_sync(
         print(f"[Super-13] Auto-sync ({version}): {git_res}")
     except Exception as exc:
         print(f"[Super-13] Auto-sync warning: {exc}")
-
-
-

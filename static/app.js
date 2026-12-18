@@ -105,7 +105,11 @@ const state = {
   ttsSourceNode: null,
   ttsControllers: [],
 
-  settingsTab: "audio",
+  settingsTab: "interface",
+  uiTheme: localStorage.getItem("super13_ui_theme") || "crysis",
+  hexBgEnabled: localStorage.getItem("super13_hex_bg") !== "0",
+  coreAnimEnabled: localStorage.getItem("super13_core_anim") !== "0",
+  shadowDefault: localStorage.getItem("super13_shadow_default") === "1",
 
   // Режим «Свободные руки» (Wake Word + Barge-in, 0 МБ VRAM)
   handsFreeEnabled: localStorage.getItem("super13_hands_free") === "1",
@@ -807,10 +811,39 @@ function applyUiZoom(val) {
   const z = Math.max(1.0, Math.min(1.75, parseFloat(val) || 1.35));
   document.documentElement.style.setProperty("--s13-zoom", String(z));
   localStorage.setItem("super13_ui_zoom", String(z));
+  const slider = el("uiZoomSlider");
+  const lbl = el("uiZoomVal");
+  if (slider) slider.value = String(z);
+  if (lbl) lbl.textContent = `${Math.round(z * 100)}%`;
+  const sel = el("uiZoomSelect");
+  if (sel) sel.value = String(z);
+  document.querySelectorAll(".s13-zoom-pill").forEach((b) => {
+    b.classList.toggle("active", Math.abs(parseFloat(b.dataset.zoom) - z) < 0.02);
+  });
+}
+
+function applyUiTheme(themeName) {
+  const valid = ["crysis", "cyberpunk", "newvegas"];
+  const t = valid.includes(themeName) ? themeName : "crysis";
+  state.uiTheme = t;
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem("super13_ui_theme", t);
+  document.querySelectorAll(".s13-theme-card").forEach((c) => {
+    c.classList.toggle("active", c.dataset.themeOpt === t);
+  });
+}
+
+function applyInterfacePrefs() {
+  document.documentElement.dataset.hex = state.hexBgEnabled ? "1" : "0";
+  document.documentElement.dataset.coreAnim = state.coreAnimEnabled ? "1" : "0";
+  document.documentElement.dataset.shadow = state.shadowMode ? "1" : "0";
 }
 
 async function init() {
   injectUiStyles();
+  if (state.shadowDefault) state.shadowMode = true;
+  applyUiTheme(state.uiTheme);
+  applyInterfacePrefs();
   applyUiZoom(localStorage.getItem("super13_ui_zoom") || "1.35");
   if (window.innerWidth / (parseFloat(localStorage.getItem("super13_ui_zoom") || "1.35")) < 980) {
     const dr = el("historyDrawer");
@@ -879,6 +912,22 @@ async function pollSystemProgress() {
     const res = await fetch("/api/system/progress", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
+    const photoTask = data.photo;
+    const pFill = el("s13PhotoProgressFill");
+    const pBadge = el("s13PhotoProgressBadge");
+    if (pFill && pBadge) {
+      if (photoTask && photoTask.active) {
+        const pct = typeof photoTask.percent === "number" ? Math.max(8, Math.min(100, photoTask.percent)) : 35;
+        pFill.style.width = `${pct}%`;
+        pFill.classList.add("active");
+        pBadge.textContent = `СИНТЕЗ ${pct}%`;
+        pBadge.classList.remove("hidden");
+      } else {
+        pFill.classList.remove("active");
+        pFill.style.width = "0%";
+        pBadge.classList.add("hidden");
+      }
+    }
     const activeTask = [data.video, data.photo, data.silero, data.whisper].find((t) => t && t.active);
     if (!activeTask) {
       toast.classList.add("hidden");
@@ -1039,6 +1088,7 @@ function toggleShadowMode() {
   state.shadowMode = !state.shadowMode;
   localStorage.setItem("super13_shadow_mode", state.shadowMode ? "1" : "0");
   state.activeRole = state.shadowMode ? "shadow" : "bort";
+  applyInterfacePrefs();
   updateShadowToggleUI();
   setComposerHint(
     state.shadowMode
@@ -1113,13 +1163,78 @@ function mountSettingsModal() {
       </div>
       <div class="s13-modal-body">
         <div class="s13-modal-nav">
-          <button type="button" class="s13-nav-btn active" data-stab="audio">01 // Аудио</button>
+          <button type="button" class="s13-nav-btn active" data-stab="interface">00 // Интерфейс</button>
+          <button type="button" class="s13-nav-btn" data-stab="audio">01 // Аудио</button>
           <button type="button" class="s13-nav-btn" data-stab="ears">02 // Слух (Микрофон)</button>
           <button type="button" class="s13-nav-btn" data-stab="apps">03 // Приложения</button>
           <button type="button" class="s13-nav-btn" data-stab="telegram">04 // Telegram</button>
         </div>
 
-        <div id="settingsPaneAudio" class="s13-modal-pane">
+        <div id="settingsPaneInterface" class="s13-modal-pane">
+          <div class="s13-field">
+            <label class="s13-label">Тема оформления (переключение на лету)</label>
+            <div class="s13-theme-grid">
+              <button type="button" class="s13-theme-card" data-theme-opt="crysis">
+                <div class="s13-theme-preview">
+                  <span class="s13-tp-orb"></span>
+                  <span class="s13-tp-bars"><i></i><i></i><i></i></span>
+                </div>
+                <span class="s13-theme-name">Кризис</span>
+                <span class="s13-theme-sub">NANOSUIT HUD</span>
+              </button>
+              <button type="button" class="s13-theme-card" data-theme-opt="cyberpunk">
+                <div class="s13-theme-preview">
+                  <span class="s13-tp-orb"></span>
+                  <span class="s13-tp-bars"><i></i><i></i><i></i></span>
+                </div>
+                <span class="s13-theme-name">Киберпанк</span>
+                <span class="s13-theme-sub">NETRUNNER 2077</span>
+              </button>
+              <button type="button" class="s13-theme-card" data-theme-opt="newvegas">
+                <div class="s13-theme-preview">
+                  <span class="s13-tp-orb"></span>
+                  <span class="s13-tp-bars"><i></i><i></i><i></i></span>
+                </div>
+                <span class="s13-theme-name">Нью-Вегас</span>
+                <span class="s13-theme-sub">PIP-BOY 2099</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="s13-field">
+            <div class="s13-label">
+              <span>Масштаб интерфейса (--s13-zoom)</span>
+              <span id="uiZoomVal" class="s13-val">135%</span>
+            </div>
+            <div class="s13-slider-row">
+              <input id="uiZoomSlider" type="range" min="1.00" max="1.75" step="0.05" value="1.35" />
+            </div>
+            <div class="s13-zoom-pills">
+              <button type="button" class="s13-zoom-pill" data-zoom="1">100%</button>
+              <button type="button" class="s13-zoom-pill" data-zoom="1.25">125%</button>
+              <button type="button" class="s13-zoom-pill" data-zoom="1.35">135%</button>
+              <button type="button" class="s13-zoom-pill" data-zoom="1.5">150%</button>
+              <button type="button" class="s13-zoom-pill" data-zoom="1.75">175%</button>
+            </div>
+          </div>
+
+          <div class="s13-field">
+            <label class="s13-check-row">
+              <input type="checkbox" id="prefHexBgCheck" checked />
+              <span>Фоновая гексагональная сетка (Crysis mesh)</span>
+            </label>
+            <label class="s13-check-row">
+              <input type="checkbox" id="prefCoreAnimCheck" checked />
+              <span>Анимация ядра «БОРТ 13.0»</span>
+            </label>
+            <label class="s13-check-row">
+              <input type="checkbox" id="prefShadowDefaultCheck" />
+              <span>Запускать в режиме «Тень» по умолчанию (фиолетовый)</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="settingsPaneAudio" class="s13-modal-pane hidden">
           <div class="s13-field">
             <label class="s13-label" for="ttsVoiceSelect">Диктор (озвучка ответов)</label>
             <select id="ttsVoiceSelect" class="s13-select"></select>
@@ -1275,6 +1390,10 @@ function mountSettingsModal() {
           <div id="tgSaveMsg" style="font-size:11.5px;color:#34d399;min-height:16px;"></div>
         </div>
       </div>
+      <div class="s13-modal-foot">
+        <span class="s13-foot-hint">Esc — закрыть • Все изменения применяются сразу</span>
+        <button type="button" id="btnCloseSettingsDone" class="s13-action-btn">✓ Готово</button>
+      </div>
     </div>
   `;
   document.body.appendChild(backdrop);
@@ -1291,6 +1410,29 @@ function mountSettingsModal() {
 
   el("uiZoomSelect").value = localStorage.getItem("super13_ui_zoom") || "1.35";
   el("uiZoomSelect").onchange = (e) => applyUiZoom(e.target.value);
+
+  el("btnCloseSettingsDone").onclick = closeSettingsModal;
+  backdrop.querySelectorAll(".s13-theme-card").forEach((card) => {
+    card.onclick = () => applyUiTheme(card.dataset.themeOpt);
+  });
+  el("uiZoomSlider").oninput = (e) => applyUiZoom(e.target.value);
+  backdrop.querySelectorAll(".s13-zoom-pill").forEach((pill) => {
+    pill.onclick = () => applyUiZoom(pill.dataset.zoom);
+  });
+  el("prefHexBgCheck").onchange = (e) => {
+    state.hexBgEnabled = e.target.checked;
+    localStorage.setItem("super13_hex_bg", state.hexBgEnabled ? "1" : "0");
+    applyInterfacePrefs();
+  };
+  el("prefCoreAnimCheck").onchange = (e) => {
+    state.coreAnimEnabled = e.target.checked;
+    localStorage.setItem("super13_core_anim", state.coreAnimEnabled ? "1" : "0");
+    applyInterfacePrefs();
+  };
+  el("prefShadowDefaultCheck").onchange = (e) => {
+    state.shadowDefault = e.target.checked;
+    localStorage.setItem("super13_shadow_default", state.shadowDefault ? "1" : "0");
+  };
 
   el("ttsVoiceSelect").onchange = (e) => {
     state.ttsVoice = e.target.value;
@@ -1433,6 +1575,7 @@ function syncSettingsTabs() {
   modal.querySelectorAll(".s13-nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.stab === state.settingsTab);
   });
+  el("settingsPaneInterface")?.classList.toggle("hidden", state.settingsTab !== "interface");
   el("settingsPaneAudio").classList.toggle("hidden", state.settingsTab !== "audio");
   el("settingsPaneEars").classList.toggle("hidden", state.settingsTab !== "ears");
   el("settingsPaneApps")?.classList.toggle("hidden", state.settingsTab !== "apps");
@@ -1463,6 +1606,11 @@ function syncSettingsUI() {
   if (document.activeElement !== el("sttVocabInput")) {
     el("sttVocabInput").value = state.sttVocab;
   }
+  applyUiTheme(state.uiTheme);
+  if (el("prefHexBgCheck")) el("prefHexBgCheck").checked = state.hexBgEnabled;
+  if (el("prefCoreAnimCheck")) el("prefCoreAnimCheck").checked = state.coreAnimEnabled;
+  if (el("prefShadowDefaultCheck")) el("prefShadowDefaultCheck").checked = state.shadowDefault;
+  applyUiZoom(localStorage.getItem("super13_ui_zoom") || "1.35");
   syncSettingsTabs();
 }
 
@@ -1789,7 +1937,7 @@ async function togglePromptDictation(textareaId, btnId, statusId) {
     }
     btn.classList.remove("recording");
     btn.classList.add("decoding");
-    btn.textContent = "⏳ Расшифровка...";
+    btn.textContent = (btn.id === "btnPhotoMic") ? "⏳" : "⏳ Расшифровка...";
     if (state.promptRecRecorder && state.promptRecRecorder.state !== "inactive") {
       state.promptRecRecorder.stop();
     }
@@ -1851,7 +1999,7 @@ async function togglePromptDictation(textareaId, btnId, statusId) {
         if (st) st.textContent = "Ошибка диктовки: " + err.message;
       } finally {
         btn.classList.remove("recording", "decoding");
-        btn.textContent = "🎤 Надиктовать";
+        btn.textContent = (btn.id === "btnPhotoMic") ? "🎤" : "🎤 Надиктовать";
         state.promptRecTargetId = null;
         state.promptRecBtnId = null;
         state.promptRecRecorder = null;
@@ -1860,11 +2008,11 @@ async function togglePromptDictation(textareaId, btnId, statusId) {
 
     recorder.start();
     btn.classList.add("recording");
-    btn.textContent = "⏹ Стоп 0:00";
+    btn.textContent = (btn.id === "btnPhotoMic") ? "⏹" : "⏹ Стоп 0:00";
     if (st) st.textContent = "Слушаю (локальный Whisper CPU)... Нажми «⏹ Стоп», когда закончишь.";
     state.promptRecTimer = setInterval(() => {
       if (state.promptRecActive && state.promptRecBtnId === btnId) {
-        btn.textContent = `⏹ Стоп ${formatTimer(Date.now() - state.promptRecStartTs)}`;
+        btn.textContent = (btn.id === "btnPhotoMic") ? "⏹" : `⏹ Стоп ${formatTimer(Date.now() - state.promptRecStartTs)}`;
       }
     }, 250);
   } catch {
@@ -2813,76 +2961,62 @@ function bindEvents() {
   };
 }
 
-/* === Вкладка «Фото» (+ кнопка микрофона CPU Whisper) === */
+/* === Вкладка «Фото» («Синт» v2.0: полноширинная галерея + нижний плавающий пульт + инлайн-прогресс) === */
 function mountPhotoTab() {
   const tab = el("tab-photo");
   if (!tab || el("s13PhotoWrap")) return;
 
   tab.innerHTML = `
-    <div id="s13PhotoWrap" class="s13-photo-wrap">
-      <div class="s13-photo-controls">
-        <div id="comfyStatusBar" class="s13-comfy-bar online">
-          <span id="comfyStatusText">● Синт: проверка...</span>
-          <button type="button" id="btnCheckComfy" class="s13-action-btn ghost" style="padding:3px 7px;font-size:10.5px;">↻</button>
+    <div id="s13PhotoWrap" class="s13-photo-stage">
+      <div class="s13-photo-topbar">
+        <div class="s13-photo-heading">
+          <span class="s13-photo-dot"></span>
+          <span>Галерея синтеза</span>
         </div>
-
-        <div class="s13-field">
-          <div class="s13-label">
-            <label for="photoPromptInput">Промпт (RU / EN — автоопределение)</label>
-            <button type="button" id="btnPhotoMic" class="s13-mic-inline-btn" title="Надиктовать промпт голосом (локальный Whisper CPU, без автозапуска)">🎤 Надиктовать</button>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <div id="comfyStatusBar" class="s13-comfy-bar online">
+            <span id="comfyStatusText">● Синт: проверка...</span>
+            <button type="button" id="btnCheckComfy" class="s13-action-btn ghost" style="padding:2px 6px;font-size:10px;">↻</button>
           </div>
-          <textarea id="photoPromptInput" class="s13-textarea" style="min-height:110px;" placeholder="Опиши идею своими словами или нажми 🎤..."></textarea>
-        </div>
-
-        <div class="s13-field">
-          <label class="s13-label" for="photoSizeSelect">Формат картинки</label>
-          <select id="photoSizeSelect" class="s13-select">
-            <option value="1024x1024">Квадрат (1:1 • 1024×1024)</option>
-            <option value="1280x720">Широкий (16:9 • 1280×720)</option>
-            <option value="768x1024">Вертикальный (3:4 • 768×1024)</option>
-          </select>
-        </div>
-
-        <button type="button" id="btnGenPhoto" class="s13-action-btn" style="padding:11px;font-weight:600;font-size:13px;">⚡ Нарисовать</button>
-
-        <details style="margin-top:2px;">
-          <summary style="cursor:pointer;font-size:11px;color:#82a0b8;user-select:none;">⚙ Дополнительно (модель и шаги)</summary>
-          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
-            <div class="s13-field">
-              <label class="s13-label" for="photoCkptSelect">Модель в ComfyUI</label>
-              <select id="photoCkptSelect" class="s13-select">
-                <option value="">Автовыбор (лучшая доступная)</option>
-              </select>
-            </div>
-            <div class="s13-field">
-              <label class="s13-label" for="photoStepsSelect">Качество (шаги)</label>
-              <select id="photoStepsSelect" class="s13-select">
-                <option value="0" selected>Авто (под выбранную модель)</option>
-                <option value="4">4 шага (FLUX.2 klein)</option>
-                <option value="8">8 шагов (Z-Image / Qwen)</option>
-                <option value="16">16 шагов (детальнее)</option>
-              </select>
-            </div>
-            <label class="s13-check-row" style="font-size:11px;">
-              <input type="checkbox" id="photoTranslateCheck" checked />
-              <span>Автоперевод RU → EN</span>
-            </label>
-          </div>
-        </details>
-
-        <div id="photoGenStatus" class="s13-info-box" style="font-size:11.5px;">
-          ComfyUI запускается сам при нажатии «Нарисовать», а в простое не грузит ПК.
+          <span id="photoCountLabel" class="version-pill">0 концептов</span>
         </div>
       </div>
 
-      <div class="s13-photo-gallery-panel">
-        <div class="s13-label">
-          <span>Галерея концептов</span>
-          <span id="photoCountLabel">0 шт.</span>
+      <div id="photoGalleryGrid" class="s13-photo-masonry">
+        <div class="s13-photo-empty">Здесь появятся твои арты. Опиши идею внизу (или надиктуй через 🎤) и нажми «Нарисовать».</div>
+      </div>
+
+      <div class="s13-synth-dock">
+        <div class="s13-synth-params">
+          <select id="photoCkptSelect" class="s13-synth-select" title="Модель в ComfyUI">
+            <option value="">Авто (Z-Image → FLUX.2 → Qwen)</option>
+          </select>
+          <select id="photoSizeSelect" class="s13-synth-select" title="Соотношение сторон и разрешение">
+            <option value="1024x1024">1:1 • 1024×1024</option>
+            <option value="1280x720">16:9 • 1280×720</option>
+            <option value="768x1024" selected>3:4 • 768×1024</option>
+          </select>
+          <select id="photoStepsSelect" class="s13-synth-select" title="Количество шагов">
+            <option value="0" selected>Шаги: Авто</option>
+            <option value="4">4 шага</option>
+            <option value="8">8 шагов</option>
+            <option value="16">16 шагов</option>
+          </select>
+          <label class="s13-check-row" style="font-size:10.5px;gap:5px;padding:0 4px;">
+            <input type="checkbox" id="photoTranslateCheck" checked />
+            <span>RU→EN</span>
+          </label>
         </div>
-        <div id="photoGalleryGrid" class="s13-photo-grid">
-          <div class="s13-photo-empty">Здесь появятся твои картинки. Напиши идею слева и нажми «Нарисовать».</div>
+
+        <div class="s13-synth-bar">
+          <div id="s13PhotoProgressFill" class="s13-inline-prog"></div>
+          <textarea id="photoPromptInput" rows="1" class="s13-synth-input" placeholder="Промпт (RU / EN)... (Enter — нарисовать)"></textarea>
+          <span id="s13PhotoProgressBadge" class="s13-inline-badge hidden">СИНТЕЗ 0%</span>
+          <button type="button" id="btnGenPhoto" class="s13-synth-draw-btn">✦ Нарисовать</button>
+          <button type="button" id="btnPhotoMic" class="s13-synth-mic-btn" title="Надиктовать промпт голосом (локальный Whisper CPU)">🎤</button>
         </div>
+
+        <div id="photoGenStatus" class="s13-synth-status-line">ComfyUI поднимается автоматически по кнопке «Нарисовать», в простое спит.</div>
       </div>
     </div>
   `;
@@ -2904,6 +3038,12 @@ function mountPhotoTab() {
   el("btnPhotoMic").onclick = () => togglePromptDictation("photoPromptInput", "btnPhotoMic", "photoGenStatus");
   el("btnCheckComfy").onclick = refreshPhotoStatus;
   el("btnGenPhoto").onclick = runPhotoGenerate;
+  el("photoPromptInput").onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      runPhotoGenerate();
+    }
+  };
   refreshPhotoStatus();
 }
 
@@ -2922,17 +3062,17 @@ async function refreshPhotoStatus() {
       bar.classList.add("online");
       txt.textContent = models.length > 0
         ? `● Синт: готов (${models.length} мод.)`
-        : "● Синт: в сети (нет скачанных моделей)";
+        : "● Синт: нет моделей";
     } else if (data.can_autostart) {
       bar.classList.add("online");
-      txt.textContent = "● Синт: спящий режим (автостарт)";
+      txt.textContent = "● Синт: сон (автостарт)";
     } else {
       bar.classList.add("offline");
-      txt.textContent = "● Синт: ComfyUI не найден";
+      txt.textContent = "● ComfyUI не найден";
     }
 
     const prevVal = ckptSel.value;
-    ckptSel.innerHTML = '<option value="">Автовыбор (Z-Image → FLUX.2 → Qwen)</option>';
+    ckptSel.innerHTML = '<option value="">Авто (Z-Image → FLUX.2 → Qwen)</option>';
     const famLabels = {
       z_image: "Z-Image",
       flux2_klein: "FLUX.2",
@@ -2957,45 +3097,48 @@ function renderPhotoGallery(items) {
   const grid = el("photoGalleryGrid");
   const cnt = el("photoCountLabel");
   if (!grid) return;
-  if (cnt) cnt.textContent = `${items.length} шт.`;
+  if (cnt) cnt.textContent = `${items.length} концептов`;
   if (!items.length) {
-    grid.innerHTML = '<div class="s13-photo-empty">Здесь появятся твои картинки. Напиши идею слева и нажми «Нарисовать».</div>';
+    grid.innerHTML = '<div class="s13-photo-empty">Здесь появятся твои арты. Опиши идею внизу (или надиктуй через 🎤) и нажми «Нарисовать».</div>';
     return;
   }
   grid.innerHTML = "";
   items.forEach((it) => {
     const card = document.createElement("div");
-    card.className = "s13-concept-card";
+    card.className = "s13-art-card";
 
     const img = document.createElement("img");
     img.src = it.url;
     img.alt = it.prompt_ru || "Концепт";
+    img.loading = "lazy";
     img.onclick = () => {
       el("s13LightboxImg").src = it.url;
       el("s13LightboxCap").textContent = `${it.prompt_ru || ""} // ${it.checkpoint || ""}`;
       el("s13PhotoLightbox").classList.remove("hidden");
     };
 
-    const meta = document.createElement("div");
-    meta.className = "s13-concept-meta";
-    const title = document.createElement("span");
-    title.className = "s13-concept-title";
-    title.textContent = it.prompt_ru || it.filename;
-    title.title = it.prompt_en || it.prompt_ru || "";
+    const badge = document.createElement("div");
+    badge.className = "s13-art-badge";
+    const dims = (it.width && it.height) ? `${it.width}×${it.height}` : "";
+    const shortModel = String(it.checkpoint || it.family || "Синт").replace(/\.safetensors$/i, "").slice(0, 18);
+    badge.textContent = [dims, shortModel].filter(Boolean).join(" • ");
+
+    const actions = document.createElement("div");
+    actions.className = "s13-art-actions";
 
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "icon-btn";
+    del.className = "s13-art-icon-btn";
     del.textContent = "✕";
-    del.style.padding = "2px 6px";
     del.title = "Удалить концепт";
-    del.onclick = async () => {
+    del.onclick = async (e) => {
+      e.stopPropagation();
       await fetch(`/api/concepts/${encodeURIComponent(it.filename)}`, { method: "DELETE" });
       refreshPhotoStatus();
     };
 
-    meta.append(title, del);
-    card.append(img, meta);
+    actions.append(del);
+    card.append(img, badge, actions);
     grid.appendChild(card);
   });
 }
@@ -3008,15 +3151,15 @@ async function runPhotoGenerate() {
     statusEl.textContent = "Напиши хотя бы пару слов, что нарисовать.";
     return;
   }
-  const [w, h] = (el("photoSizeSelect").value || "1024x1024").split("x").map(Number);
+  const [w, h] = (el("photoSizeSelect").value || "768x1024").split("x").map(Number);
   const rawSteps = Number(el("photoStepsSelect").value || 0);
   const steps = rawSteps > 0 ? rawSteps : null;
   const checkpoint = el("photoCkptSelect").value || null;
   const useLlmTranslate = el("photoTranslateCheck").checked;
 
   btn.disabled = true;
-  btn.textContent = "⏳ Рисую...";
-  statusEl.textContent = "Запускаю «Синт» (при необходимости подниму ComfyUI и освобожу VRAM)...";
+  btn.textContent = "⏳ Синтез...";
+  statusEl.textContent = "Запускаю «Синт» (освобождаю VRAM и поднимаю ComfyUI)...";
   pollSystemProgress();
 
   try {
@@ -3035,13 +3178,13 @@ async function runPhotoGenerate() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Ошибка генерации");
-    statusEl.innerHTML = `<strong>Готово!</strong> Модель: ${data.checkpoint}<br><span style="opacity:0.75;font-size:10.5px;">EN: ${data.prompt_en || ""}</span>`;
+    statusEl.textContent = `✓ Готово (${data.checkpoint}) • EN: ${(data.prompt_en || "").slice(0, 90)}`;
     await refreshPhotoStatus();
   } catch (err) {
-    statusEl.textContent = err.message;
+    statusEl.textContent = "Ошибка: " + err.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = "⚡ Нарисовать";
+    btn.textContent = "✦ Нарисовать";
     pollSystemProgress();
   }
 }

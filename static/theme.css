@@ -1,35 +1,128 @@
-/* === РУКАВ ДИЗАЙНА «СВЕРХ-13» (менять палитру и стиль здесь) === */
-:root {
-  /* База и фон */
+/* === РУКАВ ДИЗАЙНА «СВЕРХ-13» v2.0 (3 темы: Кризис / Киберпанк / Нью-Вегас + Тень) === */
+:root,
+html[data-theme="crysis"] {
   --bg-obsidian: #050508;
-  --bg-grid-line: rgba(255, 255, 255, 0.032);
+  --bg-grid-line: rgba(0, 229, 255, 0.032);
   --bg-grid-size: 48px;
+  --bg-hex-opacity: 1;
+  --bg-scanline-opacity: 0;
 
-  /* Стеклянные панели */
-  --glass-panel: rgba(12, 16, 22, 0.76);
-  --glass-panel-solid: #0c1016;
-  --glass-panel-hover: rgba(22, 30, 40, 0.85);
-  --glass-border: rgba(180, 225, 220, 0.12);
-  --glass-border-strong: rgba(180, 225, 220, 0.24);
-  --glass-blur: 14px;
+  --glass-panel: rgba(11, 16, 26, 0.84);
+  --glass-panel-solid: #0a0f18;
+  --glass-panel-hover: rgba(18, 28, 42, 0.9);
+  --glass-border: rgba(0, 229, 255, 0.16);
+  --glass-border-strong: rgba(0, 229, 255, 0.36);
+  --glass-blur: 16px;
 
-  /* Главный акцент (легко сменить на розовый #ff2a85 или янтарь #ff6b00) */
-  --accent-main: #2ee6c5;
-  --accent-secondary: #56f0ff;
-  --accent-glow: rgba(46, 230, 197, 0.35);
-  --accent-soft: rgba(46, 230, 197, 0.12);
-  --accent-line: linear-gradient(90deg, transparent, #2ee6c5, transparent);
+  --accent-main: #00e5ff;
+  --accent-secondary: #2ee6c5;
+  --accent-amber: #fdaf1e;
+  --accent-violet: #842bd2;
+  --accent-glow: rgba(0, 229, 255, 0.38);
+  --accent-soft: rgba(0, 229, 255, 0.12);
+  --accent-line: linear-gradient(90deg, transparent, #00e5ff, transparent);
 
-  /* Текст и статусы */
+  --core-center: #fdaf1e;
+  --core-center-glow: rgba(253, 175, 30, 0.65);
+  --core-outer: #00e5ff;
+  --core-outer-glow: rgba(0, 229, 255, 0.34);
+
   --text-primary: #eef6f7;
   --text-secondary: #a8bec2;
-  --text-muted: #677d82;
+  --text-muted: #6e8591;
   --status-ok: #10b981;
   --status-err: #ef4444;
 
-  /* Геометрия */
-  --radius-panel: 12px;
-  --radius-control: 8px;
-  --font-main: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --radius-panel: 10px;
+  --radius-control: 7px;
+  --radius-capsule: 22px;
+  --bracket-opacity: 0.72;
+
+  --font-display: "Exo 2", "Segoe UI", system-ui, sans-serif;
+  --font-main: "Ubuntu", "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+  --font-mono: "Spline Sans Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+
+/* === ТЕМА 2: КИБЕРПАНК 2077 (Нетраннер: скошенные углы + циан и фиолетовый неон) === */
+html[data-theme="cyberpunk"] {
+  --bg-obsidian: #05040a;
+  --bg-grid-line: rgba(132, 43, 210, 0.055);
+  --bg-hex-opacity: 0.55;
+  --bg-scanline-opacity: 0.18;
+
+  --glass-panel: rgba(12, 10, 24, 0.86);
+  --glass-panel-solid: #0b0918;
+  --glass-panel-hover: rgba(22, 16, 44, 0.92);
+  --glass-border: rgba(0, 229, 255, 0.24);
+  --glass-border-strong: rgba(168, 85, 247, 0.52);
+
+  --accent-main: #00e5ff;
+  --accent-secondary: #a855f7;
+  --accent-glow: rgba(132, 43, 210, 0.45);
+  --accent-soft: rgba(132, 43, 210, 0.16);
+  --accent-line: linear-gradient(90deg, #00e5ff, #842bd2);
+
+  --core-center: #fdaf1e;
+  --core-center-glow: rgba(253, 175, 30, 0.62);
+  --core-outer: #a855f7;
+  --core-outer-glow: rgba(168, 85, 247, 0.42);
+
+  --radius-panel: 4px;
+  --radius-control: 3px;
+  --radius-capsule: 6px;
+  --bracket-opacity: 0.45;
+}
+
+/* === ТЕМА 3: НЬЮ-ВЕГАС 2099 (Тёплый ламповый янтарь + CRT-атмосфера) === */
+html[data-theme="newvegas"] {
+  --bg-obsidian: #070604;
+  --bg-grid-line: rgba(253, 175, 30, 0.038);
+  --bg-hex-opacity: 0.35;
+  --bg-scanline-opacity: 0.45;
+
+  --glass-panel: rgba(20, 15, 10, 0.86);
+  --glass-panel-solid: #130e09;
+  --glass-panel-hover: rgba(32, 24, 15, 0.92);
+  --glass-border: rgba(253, 175, 30, 0.22);
+  --glass-border-strong: rgba(253, 175, 30, 0.48);
+
+  --accent-main: #fdaf1e;
+  --accent-secondary: #f59e0b;
+  --accent-glow: rgba(253, 175, 30, 0.36);
+  --accent-soft: rgba(253, 175, 30, 0.13);
+  --accent-line: linear-gradient(90deg, transparent, #fdaf1e, transparent);
+
+  --core-center: #ffd166;
+  --core-center-glow: rgba(253, 175, 30, 0.78);
+  --core-outer: #f59e0b;
+  --core-outer-glow: rgba(245, 158, 11, 0.36);
+
+  --text-primary: #fdf3e1;
+  --text-secondary: #cbb595;
+  --text-muted: #8a765c;
+
+  --radius-panel: 8px;
+  --radius-control: 6px;
+  --radius-capsule: 14px;
+  --bracket-opacity: 0.55;
+}
+
+/* === ДИНАМИЧЕСКИЙ РЕЖИМ «ТЕНЬ» (фиолетовый неон #842BD2 поверх любой темы, янтарный центр ядра остаётся) === */
+html[data-shadow="1"] {
+  --accent-main: #a855f7;
+  --accent-secondary: #c084fc;
+  --accent-glow: rgba(132, 43, 210, 0.48);
+  --accent-soft: rgba(132, 43, 210, 0.18);
+  --glass-border: rgba(168, 85, 247, 0.28);
+  --glass-border-strong: rgba(168, 85, 247, 0.55);
+  --core-outer: #842bd2;
+  --core-outer-glow: rgba(132, 43, 210, 0.48);
+}
+
+html[data-hex="0"] {
+  --bg-hex-opacity: 0;
+}
+html[data-core-anim="0"] .core-ring,
+html[data-core-anim="0"] .core-glow {
+  animation-play-state: paused !important;
 }

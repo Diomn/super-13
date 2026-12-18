@@ -1,4 +1,4 @@
-"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.16.2-BOARD-21).
+"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.17.0-DESIGN-2099).
 
 Запуск из корня проекта:
     python tests/smoke_test.py
@@ -32,7 +32,7 @@ def check_ast_and_static_contracts() -> None:
         ast.parse(p.read_text(encoding="utf-8"), filename=rel)
 
     srv_txt = (ROOT / "server.py").read_text(encoding="utf-8")
-    assert 'APP_VERSION = "1.16.2-BOARD-21"' in srv_txt
+    assert 'APP_VERSION = "1.17.0-DESIGN-2099"' in srv_txt
     assert "ZERO_SYNTH_IDLE_SEC = 2 * 60" in srv_txt
     assert "ZERO_RAM_WARN_LIMIT = 85" in srv_txt
     assert "get_shared_http_client" in srv_txt
@@ -49,7 +49,16 @@ def check_ast_and_static_contracts() -> None:
     assert "DETACHED_PROCESS" in hands_txt
     assert "SMTC спала" in hands_txt
 
+    sync_txt = (ROOT / "auto_sync.py").read_text(encoding="utf-8")
+    assert "SUPER13_BACKEND_SNAPSHOT.txt" in sync_txt
+    assert "SUPER13_UI_SNAPSHOT.txt" in sync_txt
+    assert (ROOT / "docs/DESIGN.md").exists(), "Missing docs/DESIGN.md"
+
+    theme_txt = (ROOT / "static/theme.css").read_text(encoding="utf-8")
+    assert 'data-theme="crysis"' in theme_txt and 'data-theme="cyberpunk"' in theme_txt and 'data-theme="newvegas"' in theme_txt
+
     js_txt = (ROOT / "static/app.js").read_text(encoding="utf-8")
+    assert "applyUiTheme" in js_txt and "s13PhotoProgressFill" in js_txt
     assert "s13ModeDock" in js_txt
     assert "if (!document.hidden)" in js_txt
     assert "visibilitychange" in js_txt
@@ -93,7 +102,7 @@ def check_runtime_modules() -> None:
     from telegram_bridge import TelegramBridge
     from fastapi.testclient import TestClient
 
-    assert server.APP_VERSION == "1.16.2-BOARD-21"
+    assert server.APP_VERSION == "1.17.0-DESIGN-2099"
     assert server.ZERO_SYNTH_IDLE_SEC == 120
     assert server.ZERO_RAM_WARN_LIMIT == 85
     assert server.get_shared_http_client() is server.get_shared_http_client()
@@ -118,7 +127,7 @@ def check_runtime_modules() -> None:
         assert skipped == 1 and tb._offset == 501
 
     client = TestClient(server.app)
-    assert client.get("/api/config").json()["version"] == "1.16.2-BOARD-21"
+    assert client.get("/api/config").json()["version"] == "1.17.0-DESIGN-2099"
     assert "ram_high" in client.get("/api/system/memory").json()
     assert "sessions" in client.get("/api/history").json()
     assert client.get("/api/hands/status").json()["enabled"] is False
@@ -130,7 +139,7 @@ def main() -> None:
     check_ast_and_static_contracts()
     check_hands_security_and_features()
     check_runtime_modules()
-    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.16.2-BOARD-21) ===")
+    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.17.0-DESIGN-2099) ===")
 
 
 if __name__ == "__main__":
