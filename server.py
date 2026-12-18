@@ -33,7 +33,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.13.0-INSTANT-VOICE"
+APP_VERSION = "1.13.1-VOICE-CONFIRM"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -271,15 +271,25 @@ def pick_local_model_to_load(preferred: str, target_family: str = "gemma") -> Op
 
 SCREEN_VISION_TRIGGERS = (
     "на экране",
+    "мой экран",
+    "видишь экран",
+    "видишь мой",
     "посмотри экран",
+    "посмотри на экран",
+    "смотреть на экран",
+    "смотреть на мой экран",
+    "глянь экран",
+    "глянь на экран",
+    "с экрана",
+    "скрин",
     "кто написал",
     "кто мне написал",
     "в телеграме",
     "в телеграмме",
-    "прочитай с экрана",
     "прочитай сообщение",
-    "скрин экрана",
     "что открыто",
+    "что у меня открыто",
+    "что сейчас открыто",
     "посмотри ошибку",
 )
 
@@ -2495,9 +2505,25 @@ static_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
 
+_BOOT_TOKEN = str(int(time.time()))
+
+
 @app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(static_dir / "index.html")
+async def index() -> Response:
+    html_text = (static_dir / "index.html").read_text(encoding="utf-8")
+    ver_tag = f"{APP_VERSION}-{_BOOT_TOKEN}"
+    html_text = html_text.replace("/static/theme.css", f"/static/theme.css?v={ver_tag}")
+    html_text = html_text.replace("/static/style.css", f"/static/style.css?v={ver_tag}")
+    html_text = html_text.replace("/static/app.js", f"/static/app.js?v={ver_tag}")
+    return Response(
+        content=html_text,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
 
 
 def _open_app_window(host: str, port: int) -> None:

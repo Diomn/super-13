@@ -2377,7 +2377,11 @@ async function streamPrompt({ message, mode = "chat", imageDataUrl = null, targe
         } else if (evt.type === "hands_proposal" && evt.proposal) {
           refreshHandsStatus();
           if (mode === "chat" && state.ttsEnabled) {
-            enqueueTts("Подготовил действие. Подтверди на экране.");
+            enqueueTts(
+              state.handsFreeEnabled
+                ? "Подготовил действие. Скажи «Подтверждаю» или «Отмена»."
+                : "Подготовил действие. Подтверди на экране."
+            );
           }
         } else if (evt.type === "hands_blocked") {
           setComposerHint("РУКИ ЗАБЛОКИРОВАЛИ ОПАСНУЮ КОМАНДУ: " + (evt.reason || ""));
@@ -3459,6 +3463,43 @@ function renderHandsLog() {
 /* === Режим «Свободные руки» (Hands-Free Wake Word + Barge-in, 0 МБ VRAM) === */
 const WAKE_WORD_RE = /(?:^|[\s,.:;!?])(борт|тринадцатый|13-й|джарвис)(?:[\s,.:;!?]+(.*))?$/i;
 const BARGE_IN_STOP_RE = /(?:борт|тринадцатый|13-й|джарвис)[\s,.:;!?]+(стоп|хватит|тихо|замолчи|остановись|пауза)\b/i;
+const VOICE_CONFIRM_RE = /(?:^|[\s,.:;!?])(да|подтверждаю|подтверди|выполняй|выполнить|давай|запускай|запусти|открывай|разрешаю|ок|окей|хорошо)(?:$|[\s,.:;!?])/i;
+const VOICE_CANCEL_RE = /(?:^|[\s,.:;!?])(нет|отмена|отмени|не надо|отклонить|стоп)(?:$|[\s,.:;!?])/i;
+
+async function confirmHandsActionById(actionId) {
+  try {
+    const res = await fetch(`/api/hands/confirm/${encodeURIComponent(actionId)}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      setComposerHint("РУКИ // ОШИБКА: " + (data.detail || "не удалось выполнить"));
+      refreshHandsStatus();
+      return false;
+    }
+    applyHandsState(data.state);
+    setComposerHint("РУКИ // ВЫПОЛНЕНО ГОЛОСОМ: " + String(data.result || "").slice(0, 90));
+    if (state.ttsEnabled) enqueueTts("Выполняю.");
+    return true;
+  } catch (err) {
+    setComposerHint("РУКИ // СБОЙ: " + err.message);
+    refreshHandsStatus();
+    return false;
+  }
+}
+
+async function cancelHandsActionById(actionId) {
+  try {
+    const res = await fetch(`/api/hands/cancel/${encodeURIComponent(actionId)}`, { method: "POST" });
+    if (res.ok) {
+      const data = await res.json();
+      applyHandsState(data.state);
+      setComposerHint("ДЕЙСТВИЕ «РУК» ОТМЕНЕНО ГОЛОСОМ");
+      if (state.ttsEnabled) enqueueTts("Отменил.");
+      return true;
+    }
+  } catch {}
+  refreshHandsStatus();
+  return false;
+}
 
 function playWakeChime(kind = "wake") {
   try {
@@ -3554,6 +3595,32 @@ function handleHandsFreeTranscript(rawText, isFinal) {
     setTimeout(() => { if (state.handsFreeEnabled) setHandsFreeVisual(true); }, 1800);
     setComposerHint("СВОБОДНЫЕ РУКИ // ОЗВУЧКА ОСТАНОВЛЕНА (BARGE-IN)");
     return;
+  }
+
+  // 1.5. Голосовое подтверждение или отмена активной карточки «Рук» (без клика мышкой!)
+  if (isFinal && state.handsPending && state.handsPending.length > 0 && !state.isRecording && !state.promptRecActive) {
+    const nowConfirm = Date.now();
+    if (nowConfirm - state.handsFreeLastTriggerTs >= 1000) {
+      const latestPending = state.handsPending[state.handsPending.length - 1];
+      if (VOICE_CANCEL_RE.test(text)) {
+        state.handsFreeLastTriggerTs = nowConfirm;
+        stopTtsPlayback();
+        playWakeChime("stop");
+        setHandsFreeVisual(true, "ГОЛОСОМ: ОТМЕНА ДЕЙСТВИЯ «РУК»", true);
+        setTimeout(() => { if (state.handsFreeEnabled) setHandsFreeVisual(true); }, 2000);
+        cancelHandsActionById(latestPending.id);
+        return;
+      }
+      if (VOICE_CONFIRM_RE.test(text)) {
+        state.handsFreeLastTriggerTs = nowConfirm;
+        stopTtsPlayback();
+        playWakeChime("wake");
+        setHandsFreeVisual(true, "ГОЛОСОМ: ПОДТВЕРЖДЕНО — ВЫПОЛНЯЮ!", true);
+        setTimeout(() => { if (state.handsFreeEnabled) setHandsFreeVisual(true); }, 2200);
+        confirmHandsActionById(latestPending.id);
+        return;
+      }
+    }
   }
 
   // Живая визуальная реакция при обнаружении позывного ещё до конца фразы
