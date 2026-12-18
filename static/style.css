@@ -1885,3 +1885,27 @@ html[data-theme="cyberpunk"] .s13-core-cross-h { opacity: 1; }
   border-color: var(--accent-main) !important;
   box-shadow: 0 0 20px var(--accent-glow) !important;
 }
+
+
+/* === VISUAL FIX v1.17.2: Deep Obsidian Vignette OVER Seamless Honeycomb === */
+body {
+  background-color: var(--bg-obsidian) !important;
+  background-image: none !important;
+}
+body::before {
+  background-image: var(--bg-hex-svg) !important;
+  background-size: var(--bg-hex-size, 56px 98px) !important;
+  opacity: var(--bg-hex-opacity, 0.75) !important;
+  z-index: 0 !important;
+}
+body::after {
+  background: var(--bg-vignette) !important;
+  opacity: 1 !important;
+  z-index: 0 !important;
+}
+.s13-synth-dock {
+  bottom: 8px !important;
+}
+.welcome-copy {
+  text-shadow: 0 2px 16px rgba(5, 5, 8, 0.95);
+}

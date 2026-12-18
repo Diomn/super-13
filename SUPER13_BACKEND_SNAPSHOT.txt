@@ -1,12 +1,4 @@
-# SUPER-13 BACKEND SNAPSHOT | v1.17.1-STITCH-EXACT | 2026-12-19 04:28:28
-# SESSION SUMMARY (последняя сессия)
-# Открыто: 2026-12-19 04:25:54 | Закрыто: 2026-12-19 04:28:28
-# Активная модель: не загружена | Сообщений за сессию: 0
-# Последние действия «Рук»:
-#   - [error] media_control: Медиа (SMTC): Воспроизвести в «Яндекс Музыка»
-#   - [executed] run_command: Запустить приложение: Яндекс Музыка
-#   - [error] media_control: Медиа (SMTC): Воспроизвести в «Яндекс Музыка»
-#   - [executed] run_command: Запустить приложение: Яндекс Музыка
+# SUPER-13 BACKEND SNAPSHOT | v1.17.2-VISUAL-FIX | 2026-12-19 04:32:00
 
 ===== FILE: docs/ROADMAP.md =====
 # Дорожная карта комплекса «Сверх-13»
@@ -132,6 +124,7 @@
 * **v1.16.2-BOARD-21 («Единый Борт 2.1: Неоновая капсула + Анти-фриз ComfyUI + Фолбэк Яндекс Музыки»):** добавлен автоматический сброс весов ComfyUI (`unload_models: True`) после рендера при RAM >= 82% (убирает 5-минутные зависания в своп); в `hands.py` добавлен умный фолбэк для Electron-плееров (Яндекс Музыка), если Windows SMTC ещё не активна (фокус окна + `Space`); во вкладках «Фото» и «Видео» убраны путающие подписи `(по-русски)` и показаны точные пиксели (`1024×1024`, `1280×720`, `768×1024`); перенесён визуал из отобранных концептов (строго 2 акцента: бирюза + фиолетовый) — скруглённая капсула ввода, вертикальный эквалайзер голоса в стиле Gemini, объёмные неоновые тумблеры и светящиеся ползунки.
 * **v1.17.0-DESIGN-2099 («Нью-Вегас 2099 + 3 темы + Новый Синт + Двойной снэпшот»):** внедрена система из 3 переключаемых тем в `static/theme.css` (`crysis`, `cyberpunk`, `newvegas`) + динамическая фиолетовая тема «Тень» (`data-shadow='1'`) и янтарно-циановое ядро `БОРТ 13.0`; вкладка «Фото» переведена на чистую полноширинную галерею + нижний плавающий пульт с 3 выпадашками и встроенным янтарным прогресс-баром прямо в строке промпта; в `⚙ Настройки` добавлена вкладка `00 // Интерфейс` с 3 анимированными карточками тем и пресетами масштаба; в `auto_sync.py` монолитный снэпшот разделён на `SUPER13_BACKEND_SNAPSHOT.txt` и `SUPER13_UI_SNAPSHOT.txt` (плюс `docs/DESIGN.md`).
 * **v1.17.1-STITCH-EXACT («Точный перенос из Stitch 1-в-1»):** из экспортированных HTML-файлов Stitch (`13_nanosuit`, `13_netrunner`, `13_vegas`, `photo_synth`, `Razbor`, `settings`) перенесены точные SVG-гексагоны и ауры всех 3 тем, адаптивное SVG-ядро `БОРТ 13.0` с вращающимися кольцами и тактическими скобками, скосы `clip-path` и линии данных Киберпанка, CRT-сканлайны Нью-Вегаса, лазерная кромка инлайн-прогресса в «Фото», луч-сканер «Кварц» в «Разборе» и все CSS hover-анимации карточек тем в «Настройках».
+* **v1.17.2-VISUAL-FIX (фикс фона и переключения тем):** убрана контрастная «шахматная» гекса-сетка — заменена на тонкие бесшовные соты с тёмной обсидиановой виньеткой поверх (`body::after`), возвращён глубокий фон `#050508`; при выборе темы (`Кризис` / `Киберпанк` / `Нью-Вегас`) в `⚙ Настройки` режим `🕶 Тень` автоматически снимается, чтобы фиолетовый оверлей не перекрывал цвета выбранной темы.
 
 
 ===== FILE: docs/LESSONS.md =====
@@ -402,7 +395,7 @@ MODELS_DIR = BASE_DIR / "models"
 SILERO_MODEL_PATH = MODELS_DIR / "silero_v4_ru.pt"
 SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
 
-APP_VERSION = "1.17.1-STITCH-EXACT"
+APP_VERSION = "1.17.2-VISUAL-FIX"
 
 DEFAULT_STT_MODEL = "large-v3-turbo"
 STT_MODEL_FALLBACKS = [
@@ -5857,7 +5850,7 @@ def run_auto_sync(
 
 
 ===== FILE: tests/smoke_test.py =====
-"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.17.1-STITCH-EXACT).
+"""Сквозной автотест «Сверх-13» (Тринадцатая проверка 2.0, v1.17.2-VISUAL-FIX).
 
 Запуск из корня проекта:
     python tests/smoke_test.py
@@ -5891,7 +5884,7 @@ def check_ast_and_static_contracts() -> None:
         ast.parse(p.read_text(encoding="utf-8"), filename=rel)
 
     srv_txt = (ROOT / "server.py").read_text(encoding="utf-8")
-    assert 'APP_VERSION = "1.17.1-STITCH-EXACT"' in srv_txt
+    assert 'APP_VERSION = "1.17.2-VISUAL-FIX"' in srv_txt
     assert "ZERO_SYNTH_IDLE_SEC = 2 * 60" in srv_txt
     assert "ZERO_RAM_WARN_LIMIT = 85" in srv_txt
     assert "get_shared_http_client" in srv_txt
@@ -5961,7 +5954,7 @@ def check_runtime_modules() -> None:
     from telegram_bridge import TelegramBridge
     from fastapi.testclient import TestClient
 
-    assert server.APP_VERSION == "1.17.1-STITCH-EXACT"
+    assert server.APP_VERSION == "1.17.2-VISUAL-FIX"
     assert server.ZERO_SYNTH_IDLE_SEC == 120
     assert server.ZERO_RAM_WARN_LIMIT == 85
     assert server.get_shared_http_client() is server.get_shared_http_client()
@@ -5986,7 +5979,7 @@ def check_runtime_modules() -> None:
         assert skipped == 1 and tb._offset == 501
 
     client = TestClient(server.app)
-    assert client.get("/api/config").json()["version"] == "1.17.1-STITCH-EXACT"
+    assert client.get("/api/config").json()["version"] == "1.17.2-VISUAL-FIX"
     assert "ram_high" in client.get("/api/system/memory").json()
     assert "sessions" in client.get("/api/history").json()
     assert client.get("/api/hands/status").json()["enabled"] is False
@@ -5998,7 +5991,7 @@ def main() -> None:
     check_ast_and_static_contracts()
     check_hands_security_and_features()
     check_runtime_modules()
-    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.17.1-STITCH-EXACT) ===")
+    print("=== ALL SMOKE TESTS PASSED (Super-13 v1.17.2-VISUAL-FIX) ===")
 
 
 if __name__ == "__main__":

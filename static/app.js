@@ -1413,7 +1413,16 @@ function mountSettingsModal() {
 
   el("btnCloseSettingsDone").onclick = closeSettingsModal;
   backdrop.querySelectorAll(".s13-theme-card").forEach((card) => {
-    card.onclick = () => applyUiTheme(card.dataset.themeOpt);
+    card.onclick = () => {
+      if (state.shadowMode) {
+        state.shadowMode = false;
+        localStorage.setItem("super13_shadow_mode", "0");
+        state.activeRole = "bort";
+        applyInterfacePrefs();
+        updateShadowToggleUI();
+      }
+      applyUiTheme(card.dataset.themeOpt);
+    };
   });
   el("uiZoomSlider").oninput = (e) => applyUiZoom(e.target.value);
   backdrop.querySelectorAll(".s13-zoom-pill").forEach((pill) => {

@@ -1,4 +1,4 @@
-# SUPER-13 UI SNAPSHOT | v1.17.1-STITCH-EXACT | 2026-12-19 04:28:28
+# SUPER-13 UI SNAPSHOT | v1.17.2-VISUAL-FIX | 2026-12-19 04:32:00
 
 ===== FILE: docs/DESIGN.md =====
 # DESIGN.md — Сверх-13 (Единый Борт / Нью-Вегас 2099, v2.0)
@@ -65,7 +65,7 @@
           <div>
             <div class="brand-title">
               <span id="platformTitle">СВЕРХ-13</span>
-              <span class="version-pill" id="versionPill">1.17.1</span>
+              <span class="version-pill" id="versionPill">1.17.2</span>
             </div>
             <div class="brand-sub">Позывной: <strong id="callsignLabel">Борт</strong></div>
           </div>
@@ -1626,7 +1626,16 @@ function mountSettingsModal() {
 
   el("btnCloseSettingsDone").onclick = closeSettingsModal;
   backdrop.querySelectorAll(".s13-theme-card").forEach((card) => {
-    card.onclick = () => applyUiTheme(card.dataset.themeOpt);
+    card.onclick = () => {
+      if (state.shadowMode) {
+        state.shadowMode = false;
+        localStorage.setItem("super13_shadow_mode", "0");
+        state.activeRole = "bort";
+        applyInterfacePrefs();
+        updateShadowToggleUI();
+      }
+      applyUiTheme(card.dataset.themeOpt);
+    };
   });
   el("uiZoomSlider").oninput = (e) => applyUiZoom(e.target.value);
   backdrop.querySelectorAll(".s13-zoom-pill").forEach((pill) => {
@@ -6406,8 +6415,32 @@ html[data-theme="cyberpunk"] .s13-core-cross-h { opacity: 1; }
 }
 
 
+/* === VISUAL FIX v1.17.2: Deep Obsidian Vignette OVER Seamless Honeycomb === */
+body {
+  background-color: var(--bg-obsidian) !important;
+  background-image: none !important;
+}
+body::before {
+  background-image: var(--bg-hex-svg) !important;
+  background-size: var(--bg-hex-size, 56px 98px) !important;
+  opacity: var(--bg-hex-opacity, 0.75) !important;
+  z-index: 0 !important;
+}
+body::after {
+  background: var(--bg-vignette) !important;
+  opacity: 1 !important;
+  z-index: 0 !important;
+}
+.s13-synth-dock {
+  bottom: 8px !important;
+}
+.welcome-copy {
+  text-shadow: 0 2px 16px rgba(5, 5, 8, 0.95);
+}
+
+
 ===== FILE: static/theme.css =====
-/* === РУКАВ ДИЗАЙНА «СВЕРХ-13» v2.1 — STITCH EXACT (Nanosuit / Netrunner / New Vegas + Shadow) === */
+/* === РУКАВ ДИЗАЙНА «СВЕРХ-13» v2.2 — STITCH EXACT VISUAL FIX === */
 :root,
 html[data-theme="crysis"] {
   --bg-obsidian: #050508;
@@ -6418,16 +6451,16 @@ html[data-theme="crysis"] {
 
   --bg-grid-line: transparent;
   --bg-grid-size: 48px;
-  --bg-hex-opacity: 0.58;
-  --bg-scanline-opacity: 0;
-  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='34.64' viewBox='0 0 40 34.64'%3E%3Cpath d='M20 0 L40 11.55 L40 23.09 L20 34.64 L0 23.09 L0 11.55 Z' fill='rgba(11,16,26,0.72)' stroke='rgba(0,229,255,0.24)' stroke-width='0.9'/%3E%3Cpath d='M20 3 L37 12.8 L37 21.84 L20 31.64 L3 21.84 L3 12.8 Z' fill='none' stroke='rgba(30,41,59,0.75)' stroke-width='0.7'/%3E%3C/svg%3E");
-  --bg-hex-size: 40px 34.64px;
-  --bg-aura: radial-gradient(circle at 56% 36%, rgba(0, 229, 255, 0.12) 0%, rgba(11, 16, 26, 0.45) 38%, rgba(5, 5, 8, 0.88) 78%);
+  --bg-hex-opacity: 0.75;
+  /* Бесшовные тонкие соты без заливки (никакой «шахматной доски») */
+  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98' viewBox='0 0 56 98'%3E%3Cpath d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 98' fill='none' stroke='%2300e5ff' stroke-opacity='0.065' stroke-width='1'/%3E%3Cpath d='M28 0L28 34L0 50L0 84L28 98L56 84L56 50L28 34' fill='none' stroke='%231e293b' stroke-opacity='0.22' stroke-width='0.75'/%3E%3C/svg%3E");
+  --bg-hex-size: 56px 98px;
+  --bg-vignette: radial-gradient(circle at 54% 38%, rgba(0, 229, 255, 0.09) 0%, rgba(5, 5, 8, 0.55) 46%, rgba(5, 5, 8, 0.94) 84%);
 
-  --glass-panel: rgba(11, 16, 26, 0.94);
+  --glass-panel: rgba(11, 16, 26, 0.92);
   --glass-panel-solid: #0F1622;
   --glass-panel-hover: #141D2E;
-  --glass-border: rgba(30, 41, 59, 0.95);
+  --glass-border: rgba(30, 41, 59, 0.92);
   --glass-border-strong: rgba(0, 229, 255, 0.42);
   --glass-blur: 16px;
 
@@ -6437,14 +6470,14 @@ html[data-theme="crysis"] {
   --accent-amber-deep: #F59E0B;
   --accent-violet: #842BD2;
   --accent-violet-glow: #A855F7;
-  --accent-glow: rgba(0, 229, 255, 0.42);
-  --accent-soft: rgba(0, 229, 255, 0.14);
+  --accent-glow: rgba(0, 229, 255, 0.4);
+  --accent-soft: rgba(0, 229, 255, 0.13);
   --accent-line: linear-gradient(90deg, transparent, #00E5FF, transparent);
 
   --core-center: #00E5FF;
   --core-center-glow: rgba(0, 229, 255, 0.45);
   --core-outer: #00E5FF;
-  --core-outer-glow: rgba(0, 229, 255, 0.35);
+  --core-outer-glow: rgba(0, 229, 255, 0.34);
 
   --text-primary: #F1F5F9;
   --text-secondary: #CBD5E1;
@@ -6462,14 +6495,13 @@ html[data-theme="crysis"] {
   --font-mono: "Spline Sans Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 }
 
-/* === ТЕМА 2: КИБЕРПАНК 2077 (13_netrunner.html) === */
+/* === ТЕМА 2: КИБЕРПАНК 2077 (Netrunner) === */
 html[data-theme="cyberpunk"] {
   --bg-obsidian: #050508;
-  --bg-hex-opacity: 0.28;
-  --bg-scanline-opacity: 0;
-  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='41.57' viewBox='0 0 48 41.57'%3E%3Cpath d='M24 0 L48 13.86 L48 27.71 L24 41.57 L0 27.71 L0 13.86 Z' fill='none' stroke='rgba(0,229,255,0.22)' stroke-width='0.8'/%3E%3C/svg%3E");
-  --bg-hex-size: 48px 41.57px;
-  --bg-aura: radial-gradient(circle at 55% 38%, rgba(0, 229, 255, 0.14) 0%, rgba(132, 43, 210, 0.14) 36%, rgba(5, 5, 8, 0.94) 74%);
+  --bg-hex-opacity: 0.65;
+  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98' viewBox='0 0 56 98'%3E%3Cpath d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 98' fill='none' stroke='%2300e5ff' stroke-opacity='0.06' stroke-width='0.9'/%3E%3C/svg%3E");
+  --bg-hex-size: 56px 98px;
+  --bg-vignette: radial-gradient(circle at 55% 38%, rgba(0, 229, 255, 0.11) 0%, rgba(132, 43, 210, 0.1) 36%, rgba(5, 5, 8, 0.95) 78%);
 
   --glass-panel: rgba(11, 16, 26, 0.88);
   --glass-panel-solid: #0F1622;
@@ -6493,19 +6525,20 @@ html[data-theme="cyberpunk"] {
   --bracket-opacity: 0;
 }
 
-/* === ТЕМА 3: НЬЮ-ВЕГАС (13_vegas.html) === */
+/* === ТЕМА 3: НЬЮ-ВЕГАС (Тёплый ламповый янтарь + CRT) === */
 html[data-theme="newvegas"] {
   --bg-obsidian: #050508;
-  --bg-hex-opacity: 0.22;
-  --bg-scanline-opacity: 0.75;
-  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='41.57' viewBox='0 0 48 41.57'%3E%3Cpath d='M24 0 L48 13.86 L48 27.71 L24 41.57 L0 27.71 L0 13.86 Z' fill='none' stroke='rgba(253,175,30,0.16)' stroke-width='0.75'/%3E%3C/svg%3E");
-  --bg-hex-size: 48px 41.57px;
-  --bg-aura: radial-gradient(circle at 55% 38%, rgba(253, 175, 30, 0.14) 0%, rgba(245, 158, 11, 0.06) 34%, rgba(5, 5, 8, 0.94) 72%);
+  --bg-hex-opacity: 0.55;
+  --bg-hex-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98' viewBox='0 0 56 98'%3E%3Cpath d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 98' fill='none' stroke='%23fdaf1e' stroke-opacity='0.055' stroke-width='0.85'/%3E%3C/svg%3E");
+  --bg-hex-size: 56px 98px;
+  --bg-vignette:
+    repeating-linear-gradient(to bottom, rgba(253, 175, 30, 0.025) 0px, rgba(253, 175, 30, 0.025) 1px, rgba(5, 5, 8, 0.18) 1px, rgba(5, 5, 8, 0.18) 3px),
+    radial-gradient(circle at 55% 38%, rgba(253, 175, 30, 0.12) 0%, rgba(245, 158, 11, 0.04) 38%, rgba(5, 5, 8, 0.95) 78%);
 
-  --glass-panel: rgba(11, 16, 26, 0.92);
-  --glass-panel-solid: #0F1622;
-  --glass-border: rgba(253, 175, 30, 0.26);
-  --glass-border-strong: rgba(253, 175, 30, 0.48);
+  --glass-panel: rgba(14, 12, 10, 0.92);
+  --glass-panel-solid: #120F0C;
+  --glass-border: rgba(253, 175, 30, 0.28);
+  --glass-border-strong: rgba(253, 175, 30, 0.52);
 
   --accent-main: #FDAF1E;
   --accent-secondary: #F59E0B;
@@ -6524,7 +6557,7 @@ html[data-theme="newvegas"] {
   --bracket-opacity: 0;
 }
 
-/* === ДИНАМИЧЕСКИЙ РЕЖИМ «ТЕНЬ» (фиолетовый #842BD2 + янтарный центр) === */
+/* === ДИНАМИЧЕСКИЙ РЕЖИМ «ТЕНЬ» (фиолетовый #842BD2) === */
 html[data-shadow="1"] {
   --accent-main: #A855F7;
   --accent-secondary: #842BD2;
