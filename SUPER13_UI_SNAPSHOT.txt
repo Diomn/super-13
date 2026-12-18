@@ -1,4 +1,4 @@
-# SUPER-13 UI SNAPSHOT | v1.17.1-STITCH-EXACT | 2026-12-19 04:25:55
+# SUPER-13 UI SNAPSHOT | v1.17.1-STITCH-EXACT | 2026-12-19 04:28:28
 
 ===== FILE: docs/DESIGN.md =====
 # DESIGN.md — Сверх-13 (Единый Борт / Нью-Вегас 2099, v2.0)
