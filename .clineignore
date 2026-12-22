@@ -1,0 +1,53 @@
+# .clineignore — Защита секретов и экономия контекста для Cline в проекте «Сверх-13»
+# Файлы из этого списка Cline НЕ может читать и отправлять в нейросеть (локальную или облачную).
+
+# 1. Секреты, ключи, токены и локальные конфиги
+.env
+.env.*
+secrets.json
+config.json
+*secret*
+*token*
+*.key
+*.pem
+*.session
+*.session-journal
+
+# 2. Личная история переписок и локальные базы данных
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# 3. Бэкапы и огромные снэпшоты (чтобы не забивать контекстное окно 16K-32K)
+backups/
+SUPER13_SNAPSHOT.txt
+SUPER13_BACKEND_SNAPSHOT.txt
+SUPER13_UI_SNAPSHOT.txt
+
+# 4. Виртуальные окружения, кэши и тяжёлые веса нейросетей
+.venv/
+venv/
+__pycache__/
+*.pyc
+models/
+*.gguf
+*.safetensors
+*.pt
+*.ckpt
+*.bin
+*.onnx
+
+# 5. Архивы, медиафайлы и логи
+*.zip
+*.7z
+*.rar
+*.wav
+*.mp3
+*.webm
+*.mp4
+*.png
+*.jpg
+*.jpeg
+*.log
+node_modules/
